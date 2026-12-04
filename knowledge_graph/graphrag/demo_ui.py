@@ -642,6 +642,7 @@ DEMO_HTML: str = r"""<!DOCTYPE html>
   <div class="badges">
     <span class="badge ok" id="dbStatusBadge"><span class="dot"></span>Neo4j Connected</span>
     <span class="badge info"><span class="dot"></span>127.0.0.1 (Local)</span>
+    <span class="badge info"><span class="dot"></span>SauerkrautLM-GLiNEREL</span>
     <span class="badge purple"><span class="dot"></span>LLaMA 3 (8B)</span>
     <span class="badge emerald" id="mlBadge"><span class="dot"></span>ML Intent Model (96.9% CV)</span>
     <span class="badge" id="graphCountBadge">Nodes: 0 | Edges: 0</span>
@@ -649,29 +650,75 @@ DEMO_HTML: str = r"""<!DOCTYPE html>
 </header>
 
 <div class="layout">
-  <!-- LEFT COLUMN: INGESTION -->
+  <!-- LEFT COLUMN: INGESTION (GLiNEREL RAW TEXT + JSON PAYLOAD) -->
   <div class="panel">
     <div class="panel-title">
-      <span>1. Live JSON Payload Ingestion</span>
-      <span class="tag">RP-25 & RP-26</span>
+      <span>1. Live Knowledge Graph Ingestion</span>
+      <span class="tag">GLiNEREL &bull; RP-26</span>
     </div>
 
-    <div style="font-size:0.76rem; color:var(--muted);">Load sample conversation payload or edit JSON directly:</div>
-    <div class="preset-row">
-      <button onclick="loadPreset('whisperx')">WhisperX Blocker</button>
-      <button onclick="loadPreset('office')">Office Sync</button>
-      <button onclick="loadPreset('personal')">Personal & Aliases</button>
-      <button onclick="loadPreset('correction')">Deadline Reschedule</button>
-      <button onclick="loadPreset('unknown')">Unknown Intent</button>
+    <div class="tabs" style="margin-bottom:2px;">
+      <button class="tab-btn active" id="ingestTabTextBtn" onclick="switchIngestMode('text', this)">Raw Text (GLiNEREL)</button>
+      <button class="tab-btn" id="ingestTabJsonBtn" onclick="switchIngestMode('json', this)">Structured JSON</button>
     </div>
 
-    <textarea id="jsonInput" spellcheck="false"></textarea>
+    <!-- MODE A: RAW TEXT -> SAUERKRAUTLM-GLINEREL -->
+    <div id="ingestModeText" style="display:flex; flex-direction:column; gap:10px;">
+      <div style="font-size:0.75rem; color:var(--muted);">
+        Paste a meeting transcript or personal note — local <strong>SauerkrautLM-GLiNEREL</strong> extracts entities, relations &amp; PII in a single pass:
+      </div>
+      <div class="preset-row">
+        <button onclick="loadTextPreset('meeting')">Meeting Transcript</button>
+        <button onclick="loadTextPreset('blocker')">Project Blocker</button>
+        <button onclick="loadTextPreset('personal_pii')">Personal + PII</button>
+      </div>
 
-    <div class="controls-row">
-      <label class="checkbox">
-        <input type="checkbox" id="dryRunCheck"> Dry-Run (Rollback Transaction)
-      </label>
-      <button class="primary" onclick="runIngest()">Ingest Payload to Neo4j</button>
+      <textarea id="rawTextInput" style="height:145px; font-family:inherit; font-size:0.82rem; line-height:1.5;" placeholder="Paste natural language conversation or note here...">Asinu leads the Knowledge Graph project at InnoTech Labs. The Obsidian Sync task is assigned to Asinu and is blocked by the Neo4j Migration issue. Reach Asinu at asinu@innotech.lk.</textarea>
+
+      <div class="controls-row">
+        <label class="checkbox">
+          <input type="checkbox" id="piiCheck" checked> PII Privacy Shield
+        </label>
+        <label class="checkbox">
+          <input type="checkbox" id="dryRunTextCheck"> Dry-Run
+        </label>
+      </div>
+
+      <div class="controls-row">
+        <button class="outline-accent" id="btnExtractPreview" onclick="runGlinerelExtract()">Extract Preview</button>
+        <button class="primary" id="btnExtractIngest" onclick="runGlinerelIngest()">Extract &amp; Ingest to Neo4j</button>
+      </div>
+
+      <div id="glinerelPreviewBox" style="display:none; background:#f8fafc; border:1px solid var(--border); border-radius:6px; padding:10px; font-size:0.74rem;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+          <strong style="color:#0f172a;">GLiNEREL Extraction Output</strong>
+          <span id="glinerelLatencyBadge" style="color:var(--accent); font-weight:600;"></span>
+        </div>
+        <div id="glinerelEntitiesPreview" style="margin-bottom:6px;"></div>
+        <div id="glinerelRelationsPreview" style="margin-bottom:4px;"></div>
+        <div id="glinerelPiiPreview"></div>
+      </div>
+    </div>
+
+    <!-- MODE B: STRUCTURED JSON PAYLOAD -->
+    <div id="ingestModeJson" style="display:none; flex-direction:column; gap:10px;">
+      <div style="font-size:0.76rem; color:var(--muted);">Load sample conversation payload or edit JSON directly:</div>
+      <div class="preset-row">
+        <button onclick="loadPreset('whisperx')">WhisperX Blocker</button>
+        <button onclick="loadPreset('office')">Office Sync</button>
+        <button onclick="loadPreset('personal')">Personal & Aliases</button>
+        <button onclick="loadPreset('correction')">Deadline Reschedule</button>
+        <button onclick="loadPreset('unknown')">Unknown Intent</button>
+      </div>
+
+      <textarea id="jsonInput" spellcheck="false"></textarea>
+
+      <div class="controls-row">
+        <label class="checkbox">
+          <input type="checkbox" id="dryRunCheck"> Dry-Run (Rollback Transaction)
+        </label>
+        <button class="primary" onclick="runIngest()">Ingest Payload to Neo4j</button>
+      </div>
     </div>
 
     <div class="panel-title" style="margin-top:4px;">
@@ -998,6 +1045,167 @@ const PRESETS = {
     ]
   }
 };
+
+const TEXT_PRESETS = {
+  meeting: "Asinu leads the Knowledge Graph project at InnoTech Labs. The Obsidian Sync task is assigned to Asinu and is blocked by the Neo4j Migration issue. Reach Asinu at asinu@innotech.lk.",
+  blocker: "During the Sprint Architecture Review, Sarah Chen raised the CUDA Out of Memory issue. The WhisperX Optimization task is assigned to Sarah Chen and is blocked by CUDA Out of Memory. David Miller collaborates with Sarah Chen on the Voice Assistant project.",
+  personal_pii: "Kasun Perera lives in Colombo and works at Lanka AI Labs. Kasun Perera is a friend of Nimal Silva. Kasun's email is kasun.perera@lanka-ai.lk and phone number is +94 77 555 0198."
+};
+
+function loadTextPreset(name) {
+  if (TEXT_PRESETS[name]) {
+    document.getElementById("rawTextInput").value = TEXT_PRESETS[name];
+  }
+}
+
+function switchIngestMode(mode, btn) {
+  document.getElementById("ingestTabTextBtn").classList.remove("active");
+  document.getElementById("ingestTabJsonBtn").classList.remove("active");
+  btn.classList.add("active");
+  document.getElementById("ingestModeText").style.display = mode === "text" ? "flex" : "none";
+  document.getElementById("ingestModeJson").style.display = mode === "json" ? "flex" : "none";
+}
+
+function renderGlinerelPreview(extraction) {
+  const box = document.getElementById("glinerelPreviewBox");
+  box.style.display = "block";
+  document.getElementById("glinerelLatencyBadge").textContent = `${extraction.latency_ms} ms`;
+
+  const ents = (extraction.payload && extraction.payload.entities) || [];
+  const rels = (extraction.payload && extraction.payload.relationships) || [];
+  const piis = extraction.pii_detections || [];
+
+  const entHtml = ents.length
+    ? ents.map(e => {
+        const priv = e.props && e.props.sensitivity === "private" ? " 🔒" : "";
+        return `<span class="badge" style="display:inline-flex; margin:2px; font-size:0.71rem; padding:2px 7px;"><strong>${e.type}:</strong>&nbsp;${e.name}${priv}</span>`;
+      }).join("")
+    : `<span style="color:var(--muted);">No entities detected above threshold.</span>`;
+  document.getElementById("glinerelEntitiesPreview").innerHTML = `<div style="color:var(--muted); margin-bottom:3px; font-weight:600;">Entities (${ents.length}):</div>${entHtml}`;
+
+  const relHtml = rels.length
+    ? rels.map(r => {
+        const fromName = (r.from || r.from_entity || {}).name || "?";
+        const toName = (r.to || r.to_entity || {}).name || "?";
+        const conf = r.props && r.props.confidence !== undefined ? ` (${r.props.confidence})` : "";
+        return `<div style="font-size:0.72rem; margin:2px 0; color:#334155;">• <strong>${fromName}</strong> <span style="color:var(--accent); font-weight:600;">—[${r.type}${conf}]→</span> <strong>${toName}</strong></div>`;
+      }).join("")
+    : `<span style="color:var(--muted);">No relations detected above threshold.</span>`;
+  document.getElementById("glinerelRelationsPreview").innerHTML = `<div style="color:var(--muted); margin-bottom:3px; font-weight:600;">Relationships (${rels.length}):</div>${relHtml}`;
+
+  const piiDiv = document.getElementById("glinerelPiiPreview");
+  if (piis.length > 0) {
+    const piiChips = piis.map(p => `<span class="badge" style="display:inline-flex; margin:2px; font-size:0.7rem; background:#fef2f2; border-color:#fecaca; color:#b91c1c;">PII [${p.category}]: ${p.redacted_preview}</span>`).join("");
+    piiDiv.innerHTML = `<div style="color:#b91c1c; margin-top:4px; font-weight:600;">Privacy Shield — Redacted PII (${piis.length}):</div>${piiChips}`;
+  } else {
+    piiDiv.innerHTML = "";
+  }
+
+  // Sync generated payload into JSON tab for easy inspection/editing
+  if (extraction.payload) {
+    document.getElementById("jsonInput").value = JSON.stringify(extraction.payload, null, 2);
+  }
+}
+
+async function runGlinerelExtract() {
+  const text = document.getElementById("rawTextInput").value.trim();
+  const warnBox = document.getElementById("ingestWarnings");
+  warnBox.style.display = "none";
+  if (!text) return;
+
+  const btn = document.getElementById("btnExtractPreview");
+  btn.disabled = true;
+  document.getElementById("ingestModeBadge").textContent = "Running GLiNEREL...";
+
+  try {
+    const res = await fetch("/extract/text", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text: text,
+        source: "demo_ui_glinerel",
+        enable_pii: document.getElementById("piiCheck").checked
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Extraction failed");
+
+    renderGlinerelPreview(data);
+    document.getElementById("ingestModeBadge").textContent = `Extracted (${data.latency_ms} ms)`;
+    if (data.warnings && data.warnings.length > 0) {
+      warnBox.style.display = "block";
+      warnBox.innerHTML = "<strong>Schema Normalization Notes:</strong><br>" + data.warnings.map(w => "• " + w).join("<br>");
+    }
+  } catch (err) {
+    warnBox.style.display = "block";
+    warnBox.textContent = "Error: " + err.message;
+    document.getElementById("ingestModeBadge").textContent = "Extraction Failed";
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function runGlinerelIngest() {
+  const text = document.getElementById("rawTextInput").value.trim();
+  const dryRun = document.getElementById("dryRunTextCheck").checked;
+  const warnBox = document.getElementById("ingestWarnings");
+  warnBox.style.display = "none";
+  if (!text) return;
+
+  const btn = document.getElementById("btnExtractIngest");
+  btn.disabled = true;
+  document.getElementById("ingestModeBadge").textContent = "Extracting & Ingesting...";
+
+  try {
+    const res = await fetch(`/ingest/text?dry_run=${dryRun}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text: text,
+        source: "demo_ui_glinerel",
+        enable_pii: document.getElementById("piiCheck").checked
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "GLiNEREL ingestion failed");
+
+    const extraction = data.extraction || {};
+    const ingestion = data.ingestion || {};
+    renderGlinerelPreview(extraction);
+
+    document.getElementById("ingestModeBadge").textContent = dryRun
+      ? `Dry-Run (${extraction.latency_ms || 0} ms)`
+      : `Ingested (${extraction.latency_ms || 0} ms)`;
+
+    const allWarnings = [...(extraction.warnings || []), ...(ingestion.warnings || [])];
+    if (allWarnings.length > 0) {
+      warnBox.style.display = "block";
+      warnBox.innerHTML = "<strong>Audit / Schema Notes:</strong><br>" + allWarnings.map(w => "• " + w).join("<br>");
+    }
+
+    document.getElementById("stNodesCreated").textContent = ingestion.nodes_created || 0;
+    document.getElementById("stNodesMerged").textContent = ingestion.nodes_merged || 0;
+    document.getElementById("stAliasesAdded").textContent = ingestion.aliases_added || 0;
+    document.getElementById("stEdgesCreated").textContent = ingestion.edges_created || 0;
+    document.getElementById("stEdgesMerged").textContent = ingestion.edges_merged || 0;
+    document.getElementById("stEdgesReplaced").textContent = ingestion.edges_replaced || 0;
+
+    if (ingestion.touched && ingestion.touched.length > 0 && !dryRun) {
+      lastTouchedKeys = ingestion.touched
+        .filter(pair => pair[0] !== "Conversation")
+        .map(pair => pair[1]);
+      await showLastIngestedGraph();
+    } else {
+      await loadFullGraph();
+    }
+  } catch (err) {
+    warnBox.style.display = "block";
+    warnBox.textContent = "Error: " + err.message;
+    document.getElementById("ingestModeBadge").textContent = "Ingestion Failed";
+  } finally {
+    btn.disabled = false;
+  }
+}
 
 function loadPreset(name) {
   const data = PRESETS[name];

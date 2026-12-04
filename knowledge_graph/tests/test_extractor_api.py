@@ -107,3 +107,13 @@ def test_extract_text_rejects_blank_input():
 
     resp3 = client.post("/extract/redact", json={"text": "   "})
     assert resp3.status_code == 422
+
+
+def test_demo_ui_includes_glinerel_panel():
+    resp = client.get("/demo")
+    assert resp.status_code == 200
+    html = resp.text
+    assert "SauerkrautLM-GLiNEREL" in html
+    assert "rawTextInput" in html
+    assert "runGlinerelExtract()" in html
+    assert "runGlinerelIngest()" in html
