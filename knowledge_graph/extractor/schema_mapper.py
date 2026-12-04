@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from pydantic import BaseModel, Field
 
 from graph_schema.models import (
+    ALLOWED_DIRECTIONS,
     ALLOWED_NODE_LABELS,
     ALLOWED_RELATIONSHIP_TYPES,
     Entity,
@@ -277,8 +278,36 @@ def _extract_field(item: Any, *keys: str, default: Any = None) -> Any:
     return default
 
 
-def _extract_endpoint(rel: Any, side: str) -> Tuple[str, Optional[str]]:
-    """Extract (entity_text, optional_type) from a GLiNEREL relation head or tail."""
+def _infer_missing_endpoint_types(
+    rel_type: str,
+    head_label: Optional[str],
+    tail_label: Optional[str],
+) -> Tuple[str, str]:
+    """Infer missing (None) relation endpoint labels from ALLOWED_DIRECTIONS when unambiguous.
+
+    Example: GLiNEREL predicts relation ('Obsidian Sync task', ASSIGNED_TO, 'Asinu')
+    where 'Asinu' is known as Person, while 'Obsidian Sync task' was not emitted as an
+    explicit entity span. Since ALLOWED_DIRECTIONS['ASSIGNED_TO'] = ({'Task'}, {'Person'}),
+    we infer head_label = 'Task' instead of degrading to 'Concept' + 'RELATED_TO'.
+    """
+    if rel_type in ALLOWED_DIRECTIONS:
+        from_rule, to_rule = ALLOWED_DIRECTIONS[rel_type]
+        if head_label is None and isinstance(from_rule, set) and len(from_rule) == 1:
+            head_label = next(iter(from_rule))
+        if tail_label is None and isinstance(to_rule, set) and len(to_rule) == 1:
+            tail_label = next(iter(to_rule))
+        # Also check reversed orientation if one side matches the opposite rule uniquely
+        if head_label is None and tail_label is not None:
+            if isinstance(from_rule, set) and tail_label in from_rule and isinstance(to_rule, set) and len(to_rule) == 1:
+                head_label = next(iter(to_rule))
+        if tail_label is None and head_label is not None:
+            if isinstance(to_rule, set) and head_label in to_rule and isinstance(from_rule, set) and len(from_rule) == 1:
+                tail_label = next(iter(from_rule))
+    return (head_label or "Concept", tail_label or "Concept")
+
+
+def _extract_endpoint(rel: Any, side: str) -> Tuple[str, Optional[str], Optional[int], Optional[int]]:
+    """Extract (entity_text, optional_type, start, end) from a GLiNEREL relation head or tail."""
     raw_val = _extract_field(rel, side, f"{side}_text", f"{side}_entity")
     raw_type = _extract_field(rel, f"{side}_type", f"{side}_label")
 
@@ -286,10 +315,17 @@ def _extract_endpoint(rel: Any, side: str) -> Tuple[str, Optional[str]]:
         text = str(raw_val.get("text") or raw_val.get("name") or "").strip()
         if not raw_type:
             raw_type = raw_val.get("label") or raw_val.get("type")
-        return text, str(raw_type).strip() if raw_type else None
+        start = raw_val.get("start")
+        end = raw_val.get("end")
+        return (
+            text,
+            str(raw_type).strip() if raw_type else None,
+            int(start) if start is not None else None,
+            int(end) if end is not None else None,
+        )
 
     text = str(raw_val or "").strip()
-    return text, str(raw_type).strip() if raw_type else None
+    return text, str(raw_type).strip() if raw_type else None, None, None
 
 
 def map_glinerel_to_payload(
@@ -324,6 +360,11 @@ def map_glinerel_to_payload(
     entity_registry: Dict[Tuple[str, str], Tuple[Entity, float]] = {}
     # Name lookup for resolving relation endpoint types when omitted: norm_key -> (kg_label, canonical_name)
     name_to_entity: Dict[str, Tuple[str, str]] = {}
+    # Exact character-span lookup for glinerel-fast {"head": {"text", "start", "end"}} outputs
+    span_to_entity: Dict[Tuple[int, int], Tuple[str, str]] = {}
+    # Track PII character spans and normalized values so relations touching PII are skipped
+    pii_span_offsets: Set[Tuple[int, int]] = set()
+    pii_norm_texts: Set[str] = set()
     # Track PII positions so nearby Person entities can be flagged private
     pii_spans: List[Tuple[str, str, Optional[int], Optional[int]]] = []
 
@@ -355,6 +396,9 @@ def map_glinerel_to_payload(
                 )
             )
             pii_spans.append((category, text, start, end))
+            pii_norm_texts.add(normalize_key(text))
+            if start is not None and end is not None:
+                pii_span_offsets.add((int(start), int(end)))
             continue
 
         if score < entity_threshold:
@@ -385,9 +429,11 @@ def map_glinerel_to_payload(
                 score,
             )
 
-        # Keep highest-confidence label mapping per normalized text
+        # Keep highest-confidence label mapping per normalized text and exact span
         if norm_key not in name_to_entity:
             name_to_entity[norm_key] = (kg_label, text)
+        if start is not None and end is not None:
+            span_to_entity[(int(start), int(end))] = (kg_label, text)
 
     # Privacy tagging: if PII was detected in the text, mark Person entities
     # closest to contact/sensitive PII as sensitivity='private'.
@@ -440,37 +486,55 @@ def map_glinerel_to_payload(
         if not raw_rel_label:
             continue
 
-        head_text, head_raw_type = _extract_endpoint(raw_rel, "head")
-        tail_text, tail_raw_type = _extract_endpoint(raw_rel, "tail")
+        head_text, head_raw_type, head_start, head_end = _extract_endpoint(raw_rel, "head")
+        tail_text, tail_raw_type, tail_start, tail_end = _extract_endpoint(raw_rel, "tail")
 
         if not head_text or not tail_text:
-            continue
-
-        # Skip relations involving raw PII spans (avoid creating public nodes for PII)
-        if head_raw_type and head_raw_type.lower() in PII_PROMPT_TO_CATEGORY:
-            continue
-        if tail_raw_type and tail_raw_type.lower() in PII_PROMPT_TO_CATEGORY:
             continue
 
         # Resolve endpoint KG labels
         head_norm = normalize_key(head_text)
         tail_norm = normalize_key(tail_text)
 
+        # Skip relations involving raw PII spans (avoid creating public nodes for PII)
+        if (head_raw_type and head_raw_type.lower() in PII_PROMPT_TO_CATEGORY) or (
+            head_start is not None and head_end is not None and (head_start, head_end) in pii_span_offsets
+        ) or (head_norm in pii_norm_texts and head_norm not in name_to_entity):
+            continue
+        if (tail_raw_type and tail_raw_type.lower() in PII_PROMPT_TO_CATEGORY) or (
+            tail_start is not None and tail_end is not None and (tail_start, tail_end) in pii_span_offsets
+        ) or (tail_norm in pii_norm_texts and tail_norm not in name_to_entity):
+            continue
+
         if head_raw_type:
-            head_kg_label = resolve_entity_label(head_raw_type) or "Concept"
+            head_resolved: Optional[str] = resolve_entity_label(head_raw_type) or "Concept"
+        elif head_start is not None and head_end is not None and (head_start, head_end) in span_to_entity:
+            head_resolved, head_text = span_to_entity[(head_start, head_end)]
         elif head_norm in name_to_entity:
-            head_kg_label, head_text = name_to_entity[head_norm]
+            head_resolved, head_text = name_to_entity[head_norm]
         else:
-            head_kg_label = "Concept"
+            head_resolved = None
 
         if tail_raw_type:
-            tail_kg_label = resolve_entity_label(tail_raw_type) or "Concept"
+            tail_resolved: Optional[str] = resolve_entity_label(tail_raw_type) or "Concept"
+        elif tail_start is not None and tail_end is not None and (tail_start, tail_end) in span_to_entity:
+            tail_resolved, tail_text = span_to_entity[(tail_start, tail_end)]
         elif tail_norm in name_to_entity:
-            tail_kg_label, tail_text = name_to_entity[tail_norm]
+            tail_resolved, tail_text = name_to_entity[tail_norm]
         else:
-            tail_kg_label = "Concept"
+            tail_resolved = None
 
         kg_rel_type = resolve_relation_type(raw_rel_label)
+        head_kg_label, tail_kg_label = _infer_missing_endpoint_types(
+            kg_rel_type, head_resolved, tail_resolved
+        )
+
+        # Register newly inferred entity types so subsequent relations reuse the exact type
+        if head_resolved is None and head_kg_label != "Concept" and head_norm not in name_to_entity:
+            name_to_entity[head_norm] = (head_kg_label, head_text)
+        if tail_resolved is None and tail_kg_label != "Concept" and tail_norm not in name_to_entity:
+            name_to_entity[tail_norm] = (tail_kg_label, tail_text)
+
         direction_flipped = False
 
         # Smart direction repair: if (head -> tail) is invalid for kg_rel_type,
