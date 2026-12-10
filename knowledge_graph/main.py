@@ -14,6 +14,8 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from extractor.glinerel_extractor import get_extractor
+from extractor.schema_mapper import ExtractionResult
 from graph_schema.adapters import triples_to_payload
 from graph_schema.ingest import IngestResult, ingest_payload
 from graph_schema.models import Payload
@@ -26,8 +28,8 @@ from graphrag.retriever import retrieve_subgraph
 
 app = FastAPI(
     title="Knowledge Graph & GraphRAG API",
-    description="Automated graph construction, entity ingestion, and multi-hop GraphRAG retrieval service bound strictly to 127.0.0.1.",
-    version="1.1.0",
+    description="Automated graph construction (SauerkrautLM-GLiNEREL), entity ingestion, and multi-hop GraphRAG retrieval service bound strictly to 127.0.0.1.",
+    version="1.2.0",
 )
 
 
@@ -35,6 +37,23 @@ class TriplesRequest(BaseModel):
     source: str
     timestamp: Optional[str] = None
     triples: List[Any] = Field(default_factory=list)
+
+
+class TextExtractRequest(BaseModel):
+    text: str = Field(..., min_length=1, description="Raw conversation transcript or personal note text.")
+    source: str = Field(default="glinerel_api", description="Source identifier for provenance.")
+    timestamp: Optional[str] = Field(default=None, description="Optional ISO-8601 timestamp.")
+    entity_prompts: Optional[List[str]] = Field(default=None, description="Optional custom entity labels.")
+    relation_prompts: Optional[List[str]] = Field(default=None, description="Optional custom relation labels.")
+    enable_pii: bool = Field(default=True, description="Enable built-in PII detection & privacy tagging.")
+    entity_threshold: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    relation_threshold: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+
+
+class RedactRequest(BaseModel):
+    text: str = Field(..., min_length=1, description="Text to scan and redact PII spans from.")
+    pii_prompts: Optional[List[str]] = Field(default=None, description="Optional custom PII label list.")
+    threshold: Optional[float] = Field(default=None, ge=0.0, le=1.0)
 
 
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
@@ -93,6 +112,74 @@ def ingest_triples_endpoint(
         payload = triples_to_payload(req.triples, source=req.source, timestamp=req.timestamp)
         result: IngestResult = ingest_payload(payload, dry_run=dry_run)
         return result.to_dict()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/extract/text", response_model=ExtractionResult, tags=["GLiNEREL Extractor"])
+def extract_text_endpoint(req: TextExtractRequest) -> ExtractionResult:
+    """Run local SauerkrautLM-GLiNEREL extraction on raw text without mutating Neo4j."""
+    if not req.text.strip():
+        raise HTTPException(status_code=422, detail="text must not be blank")
+    try:
+        extractor = get_extractor()
+        return extractor.extract(
+            text=req.text,
+            source=req.source,
+            timestamp=req.timestamp,
+            entity_prompts=req.entity_prompts,
+            relation_prompts=req.relation_prompts,
+            enable_pii=req.enable_pii,
+            entity_threshold=req.entity_threshold,
+            relation_threshold=req.relation_threshold,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/ingest/text", tags=["GLiNEREL Extractor"])
+def ingest_text_endpoint(
+    req: TextExtractRequest,
+    dry_run: bool = Query(default=False, description="Run Neo4j ingestion in rolled-back transaction"),
+) -> Dict[str, Any]:
+    """End-to-end local pipeline: Raw Text -> SauerkrautLM-GLiNEREL -> Neo4j Knowledge Graph."""
+    if not req.text.strip():
+        raise HTTPException(status_code=422, detail="text must not be blank")
+    try:
+        extractor = get_extractor()
+        extraction: ExtractionResult = extractor.extract(
+            text=req.text,
+            source=req.source,
+            timestamp=req.timestamp,
+            entity_prompts=req.entity_prompts,
+            relation_prompts=req.relation_prompts,
+            enable_pii=req.enable_pii,
+            entity_threshold=req.entity_threshold,
+            relation_threshold=req.relation_threshold,
+        )
+        ingestion: IngestResult = ingest_payload(extraction.payload, dry_run=dry_run)
+        return {
+            "dry_run": dry_run,
+            "extraction": extraction.model_dump(by_alias=True),
+            "ingestion": ingestion.to_dict(),
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/extract/redact", tags=["GLiNEREL Extractor"])
+def redact_pii_endpoint(req: RedactRequest) -> Dict[str, Any]:
+    """Redact detected PII spans locally using SauerkrautLM-GLiNEREL."""
+    if not req.text.strip():
+        raise HTTPException(status_code=422, detail="text must not be blank")
+    try:
+        extractor = get_extractor()
+        redacted = extractor.redact_pii(
+            text=req.text,
+            pii_prompts=req.pii_prompts,
+            threshold=req.threshold,
+        )
+        return {"redacted_text": redacted}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 

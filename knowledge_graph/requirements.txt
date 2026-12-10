@@ -8,3 +8,4 @@ uvicorn
 ollama
 pytest
 jsonschema
+glinerel-fast
