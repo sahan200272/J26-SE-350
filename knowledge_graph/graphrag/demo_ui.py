@@ -736,6 +736,24 @@ DEMO_HTML: str = r"""<!DOCTYPE html>
     </div>
 
     <div class="warning-box" id="ingestWarnings"></div>
+
+    <!-- OBSIDIAN BI-DIRECTIONAL SYNC (RP-28) -->
+    <div class="panel-title" style="margin-top:6px;">
+      <span>Obsidian Vault Sync</span>
+      <span class="tag">RP-28 &bull; [[WikiLinks]]</span>
+    </div>
+
+    <div style="font-size:0.73rem; color:var(--muted); display:flex; justify-content:space-between; align-items:center;">
+      <span id="obsidianStatusText">Vault: Checking...</span>
+      <span id="obsidianCountsBadge" style="color:var(--purple); font-weight:600;">0 notes</span>
+    </div>
+
+    <div class="controls-row">
+      <button class="purple-btn" id="btnObsidianSync" onclick="runObsidianSync()">Sync Graph &rarr; Obsidian</button>
+      <button class="outline-accent" id="btnObsidianReverse" onclick="runObsidianReverseSync()">Reverse Sync &larr; Obsidian</button>
+    </div>
+
+    <div id="obsidianSyncResult" style="display:none; font-size:0.73rem; background:#faf5ff; border:1px solid #e9d5ff; color:#581c87; border-radius:6px; padding:8px 10px;"></div>
   </div>
 
   <!-- RIGHT COLUMN: GRAPHRAG & VISUALIZATION -->
@@ -1852,10 +1870,85 @@ async function retrainModel() {
   }
 }
 
+async function loadObsidianStatus() {
+  try {
+    const res = await fetch("/obsidian/status");
+    const data = await res.json();
+    if (!res.ok) return;
+    const statusText = document.getElementById("obsidianStatusText");
+    const badge = document.getElementById("obsidianCountsBadge");
+    if (statusText) {
+      const shortPath = (data.vault_path || "").split("/").slice(-2).join("/");
+      statusText.textContent = data.exists ? `Vault: .../${shortPath}` : `Vault: Not synced yet`;
+      statusText.title = data.vault_path || "";
+    }
+    if (badge) {
+      badge.textContent = `${data.total_notes || 0} notes | ${data.total_wikilinks || 0} [[links]]`;
+    }
+  } catch (e) {
+    console.error("Obsidian status check failed:", e);
+  }
+}
+
+async function runObsidianSync() {
+  const btn = document.getElementById("btnObsidianSync");
+  const out = document.getElementById("obsidianSyncResult");
+  btn.disabled = true;
+  out.style.display = "block";
+  out.textContent = "Syncing Neo4j Knowledge Graph -> Obsidian Vault...";
+  try {
+    const includePriv = document.getElementById("privateCheck") && document.getElementById("privateCheck").checked;
+    const res = await fetch("/obsidian/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ include_private: Boolean(includePriv) })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Obsidian sync failed");
+    out.innerHTML =
+      `<strong>Graph &rarr; Obsidian complete (${data.latency_ms} ms)</strong><br>` +
+      `Created: ${data.notes_created} | Updated: ${data.notes_updated} | Unchanged: ${data.notes_unchanged} | ` +
+      `WikiLinks: ${data.wikilinks_generated} | Private skipped: ${data.private_skipped}`;
+    await loadObsidianStatus();
+  } catch (err) {
+    out.textContent = "Sync Error: " + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function runObsidianReverseSync() {
+  const btn = document.getElementById("btnObsidianReverse");
+  const out = document.getElementById("obsidianSyncResult");
+  btn.disabled = true;
+  out.style.display = "block";
+  out.textContent = "Scanning Obsidian Personal Notes, injecting [[WikiLinks]], and syncing to Neo4j...";
+  try {
+    const res = await fetch("/obsidian/reverse-sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ auto_link: true, use_glinerel: true, dry_run: false, refresh_vault: true })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Obsidian reverse sync failed");
+    out.innerHTML =
+      `<strong>Obsidian &rarr; Neo4j complete (${data.latency_ms} ms)</strong><br>` +
+      `Scanned: ${data.notes_scanned} | Processed: ${data.notes_processed} | Auto-linked: ${data.notes_autolinked} (+${data.wikilinks_injected} [[links]])<br>` +
+      `Neo4j: +${data.nodes_created} nodes, +${data.edges_created} edges`;
+    await loadObsidianStatus();
+    await loadFullGraph();
+  } catch (err) {
+    out.textContent = "Reverse Sync Error: " + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 window.addEventListener("DOMContentLoaded", () => {
   loadPreset("whisperx");
   loadFullGraph();
   loadModelMetrics();
+  loadObsidianStatus();
   requestAnimationFrame(drawGraph);
 });
 </script>

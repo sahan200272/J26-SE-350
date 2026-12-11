@@ -9,6 +9,7 @@ Run command:
     uvicorn main:app --host 127.0.0.1 --port 8000
 """
 
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
@@ -25,11 +26,14 @@ from graphrag.context_builder import get_pending_items_context
 from graphrag.demo_ui import DEMO_HTML, get_graph_snapshot
 from graphrag.models import RetrievalRequest, RetrievalResult
 from graphrag.retriever import retrieve_subgraph
+from obsidian_sync.graph_to_obsidian import get_vault_status, sync_graph_to_obsidian
+from obsidian_sync.obsidian_to_graph import sync_obsidian_to_graph
+from obsidian_sync.vault_config import VaultConfig
 
 app = FastAPI(
     title="Knowledge Graph & GraphRAG API",
-    description="Automated graph construction (SauerkrautLM-GLiNEREL), entity ingestion, and multi-hop GraphRAG retrieval service bound strictly to 127.0.0.1.",
-    version="1.2.0",
+    description="Automated graph construction (SauerkrautLM-GLiNEREL), bi-directional Obsidian sync, entity ingestion, and multi-hop GraphRAG retrieval service bound strictly to 127.0.0.1.",
+    version="1.3.0",
 )
 
 
@@ -54,6 +58,51 @@ class RedactRequest(BaseModel):
     text: str = Field(..., min_length=1, description="Text to scan and redact PII spans from.")
     pii_prompts: Optional[List[str]] = Field(default=None, description="Optional custom PII label list.")
     threshold: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+
+
+class ObsidianSyncRequest(BaseModel):
+    vault_path: Optional[str] = Field(default=None, description="Optional override for Obsidian vault directory.")
+    keys: Optional[List[str]] = Field(default=None, description="Optional entity keys for incremental sync.")
+    include_private: Optional[bool] = Field(default=None, description="Include sensitivity='private' nodes.")
+    prune_orphans: bool = Field(default=False, description="Remove empty orphaned kg_managed notes on full sync.")
+
+
+class ObsidianReverseSyncRequest(BaseModel):
+    vault_path: Optional[str] = Field(default=None, description="Optional override for Obsidian vault directory.")
+    use_glinerel: Optional[bool] = Field(default=None, description="Run GLiNEREL extraction on user prose.")
+    auto_link: bool = Field(default=True, description="Autonomously inject [[WikiLinks]] into note prose.")
+    dry_run: bool = Field(default=False, description="Preview changes without mutating notes or Neo4j.")
+    refresh_vault: bool = Field(default=True, description="Refresh touched backlinks after ingestion.")
+
+
+def _resolve_vault_config(vault_path: Optional[str] = None, include_private: Optional[bool] = None) -> VaultConfig:
+    cfg = VaultConfig.from_env()
+    if vault_path and vault_path.strip():
+        cfg.vault_path = Path(vault_path).expanduser().resolve()
+    if include_private is not None:
+        cfg.include_private = include_private
+    return cfg
+
+
+def _maybe_auto_sync_obsidian(
+    ingest_res: IngestResult,
+    dry_run: bool,
+    sync_obsidian: bool,
+) -> Optional[Dict[str, Any]]:
+    """Run incremental Obsidian sync for touched keys when explicitly requested or env-enabled."""
+    if dry_run or not ingest_res.touched:
+        return None
+    cfg = VaultConfig.from_env()
+    if not sync_obsidian and not cfg.auto_sync_on_ingest:
+        return None
+    touched_keys = sorted({key for lbl, key in ingest_res.touched if lbl != "Conversation"})
+    if not touched_keys:
+        return None
+    try:
+        summary = sync_graph_to_obsidian(config=cfg, keys=touched_keys)
+        return summary.to_dict()
+    except Exception as exc:
+        return {"error": str(exc)}
 
 
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
@@ -93,11 +142,16 @@ def health_check() -> Dict[str, Any]:
 def ingest_endpoint(
     payload: Payload,
     dry_run: bool = Query(default=False, description="Run ingestion in rolled-back transaction"),
+    sync_obsidian: bool = Query(default=False, description="Incrementally sync touched notes to Obsidian vault"),
 ) -> Dict[str, Any]:
     """Ingest a validated graph Payload."""
     try:
         result: IngestResult = ingest_payload(payload, dry_run=dry_run)
-        return result.to_dict()
+        resp = result.to_dict()
+        obs_sync = _maybe_auto_sync_obsidian(result, dry_run=dry_run, sync_obsidian=sync_obsidian)
+        if obs_sync is not None:
+            resp["obsidian_sync"] = obs_sync
+        return resp
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
@@ -106,12 +160,17 @@ def ingest_endpoint(
 def ingest_triples_endpoint(
     req: TriplesRequest,
     dry_run: bool = Query(default=False, description="Run ingestion in rolled-back transaction"),
+    sync_obsidian: bool = Query(default=False, description="Incrementally sync touched notes to Obsidian vault"),
 ) -> Dict[str, Any]:
     """Convert triples to Payload and ingest."""
     try:
         payload = triples_to_payload(req.triples, source=req.source, timestamp=req.timestamp)
         result: IngestResult = ingest_payload(payload, dry_run=dry_run)
-        return result.to_dict()
+        resp = result.to_dict()
+        obs_sync = _maybe_auto_sync_obsidian(result, dry_run=dry_run, sync_obsidian=sync_obsidian)
+        if obs_sync is not None:
+            resp["obsidian_sync"] = obs_sync
+        return resp
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
@@ -141,6 +200,7 @@ def extract_text_endpoint(req: TextExtractRequest) -> ExtractionResult:
 def ingest_text_endpoint(
     req: TextExtractRequest,
     dry_run: bool = Query(default=False, description="Run Neo4j ingestion in rolled-back transaction"),
+    sync_obsidian: bool = Query(default=False, description="Incrementally sync touched notes to Obsidian vault"),
 ) -> Dict[str, Any]:
     """End-to-end local pipeline: Raw Text -> SauerkrautLM-GLiNEREL -> Neo4j Knowledge Graph."""
     if not req.text.strip():
@@ -158,11 +218,60 @@ def ingest_text_endpoint(
             relation_threshold=req.relation_threshold,
         )
         ingestion: IngestResult = ingest_payload(extraction.payload, dry_run=dry_run)
-        return {
+        resp: Dict[str, Any] = {
             "dry_run": dry_run,
             "extraction": extraction.model_dump(by_alias=True),
             "ingestion": ingestion.to_dict(),
         }
+        obs_sync = _maybe_auto_sync_obsidian(ingestion, dry_run=dry_run, sync_obsidian=sync_obsidian)
+        if obs_sync is not None:
+            resp["obsidian_sync"] = obs_sync
+        return resp
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/obsidian/status", tags=["Obsidian Sync"])
+def obsidian_status_endpoint(
+    vault_path: Optional[str] = Query(default=None, description="Optional override for Obsidian vault directory"),
+) -> Dict[str, Any]:
+    """Return local Obsidian vault note counts, folder breakdown, and WikiLink stats."""
+    try:
+        cfg = _resolve_vault_config(vault_path=vault_path)
+        return get_vault_status(cfg)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/obsidian/sync", tags=["Obsidian Sync"])
+def obsidian_sync_endpoint(req: ObsidianSyncRequest = ObsidianSyncRequest()) -> Dict[str, Any]:
+    """Sync Neo4j Knowledge Graph entities and bi-directional [[WikiLinks]] into the Obsidian vault."""
+    try:
+        cfg = _resolve_vault_config(vault_path=req.vault_path, include_private=req.include_private)
+        summary = sync_graph_to_obsidian(
+            config=cfg,
+            keys=req.keys,
+            include_private=cfg.include_private,
+            prune_orphans=req.prune_orphans,
+        )
+        return summary.to_dict()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/obsidian/reverse-sync", tags=["Obsidian Sync"])
+def obsidian_reverse_sync_endpoint(req: ObsidianReverseSyncRequest = ObsidianReverseSyncRequest()) -> Dict[str, Any]:
+    """Scan Obsidian personal notes, autonomously inject [[WikiLinks]], and sync edits back to Neo4j."""
+    try:
+        cfg = _resolve_vault_config(vault_path=req.vault_path)
+        summary = sync_obsidian_to_graph(
+            config=cfg,
+            use_glinerel=req.use_glinerel,
+            auto_link=req.auto_link,
+            dry_run=req.dry_run,
+            refresh_vault=req.refresh_vault,
+        )
+        return summary.to_dict()
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
