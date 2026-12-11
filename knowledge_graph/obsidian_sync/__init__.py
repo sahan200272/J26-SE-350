@@ -1,5 +1,13 @@
 """Obsidian bi-directional Knowledge Graph synchronization package (RP-28)."""
 
+from obsidian_sync.graph_to_obsidian import (
+    DEFAULT_OBSIDIAN_GRAPH_CONFIG,
+    SyncSummary,
+    fetch_note_nodes,
+    get_vault_status,
+    sync_graph_to_obsidian,
+    sync_nodes_to_vault,
+)
 from obsidian_sync.markdown_renderer import (
     KG_END_MARKER,
     KG_START_MARKER,
@@ -24,6 +32,7 @@ from obsidian_sync.vault_config import (
 )
 
 __all__ = [
+    "DEFAULT_OBSIDIAN_GRAPH_CONFIG",
     "DEFAULT_VAULT_DIR",
     "EXCLUDED_LABELS",
     "KG_END_MARKER",
@@ -33,13 +42,18 @@ __all__ = [
     "NoteLink",
     "NoteNode",
     "ParsedNote",
+    "SyncSummary",
     "VaultConfig",
     "extract_personal_notes",
     "extract_wikilinks",
+    "fetch_note_nodes",
     "folder_for_label",
     "format_wikilink",
+    "get_vault_status",
     "note_path_for_entity",
     "parse_note",
     "render_note",
     "sanitize_filename",
+    "sync_graph_to_obsidian",
+    "sync_nodes_to_vault",
 ]
