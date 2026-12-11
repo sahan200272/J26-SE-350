@@ -13,12 +13,13 @@ from pathlib import Path
 import sys
 
 from obsidian_sync.graph_to_obsidian import get_vault_status, sync_graph_to_obsidian
+from obsidian_sync.obsidian_to_graph import sync_obsidian_to_graph
 from obsidian_sync.vault_config import VaultConfig
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Sync Neo4j Knowledge Graph entities into human-readable Obsidian Markdown notes."
+        description="Bi-directional sync between Neo4j Knowledge Graph and an Obsidian vault."
     )
     parser.add_argument(
         "--vault",
@@ -39,6 +40,26 @@ def main() -> None:
         "--prune",
         action="store_true",
         help="On full sync, remove orphaned kg_managed notes that have no user Personal Notes.",
+    )
+    parser.add_argument(
+        "--reverse",
+        action="store_true",
+        help="Run Obsidian -> Neo4j reverse sync (auto-inject [[WikiLinks]] and ingest user notes).",
+    )
+    parser.add_argument(
+        "--no-glinerel",
+        action="store_true",
+        help="When --reverse is set, skip GLiNEREL extraction and sync explicit/known WikiLinks only.",
+    )
+    parser.add_argument(
+        "--no-auto-link",
+        action="store_true",
+        help="When --reverse is set, do not rewrite note prose with autonomous [[WikiLinks]].",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="When --reverse is set, preview extracted links and run Neo4j ingestion in dry-run mode.",
     )
     parser.add_argument(
         "--status",
@@ -72,6 +93,34 @@ def main() -> None:
                 print("Folders:")
                 for folder, count in status["folders"].items():
                     print(f"  - {folder}/: {count}")
+        return
+
+    if args.reverse:
+        rev = sync_obsidian_to_graph(
+            config=cfg,
+            use_glinerel=not args.no_glinerel,
+            auto_link=not args.no_auto_link,
+            dry_run=args.dry_run,
+        )
+        if args.json:
+            print(json.dumps(rev.to_dict(), indent=2))
+        else:
+            mode_lbl = "DRY RUN" if rev.dry_run else "LIVE"
+            print(f"Obsidian Reverse Sync Complete ({mode_lbl}) in {rev.latency_ms:.1f} ms")
+            print(f"Vault:          {rev.vault_path}")
+            print(
+                f"Notes:          scanned={rev.notes_scanned}, processed={rev.notes_processed}, "
+                f"autolinked={rev.notes_autolinked}"
+            )
+            print(f"WikiLinks +:    {rev.wikilinks_injected}")
+            print(
+                f"Neo4j Ingest:   nodes_created={rev.nodes_created}, nodes_merged={rev.nodes_merged}, "
+                f"edges_created={rev.edges_created}, edges_merged={rev.edges_merged}"
+            )
+            if rev.warnings:
+                print("Warnings:")
+                for w in rev.warnings:
+                    print(f"  ! {w}")
         return
 
     keys = [k.strip() for k in args.keys.split(",") if k.strip()] if args.keys else None
