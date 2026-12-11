@@ -16,10 +16,11 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel 
  
 from app.agent import QAgent 
-from app.config import (CHECK_EVERY_MINUTES, DATABASE_FILE, LIVE_Q_TABLE, MODE, 
-                        START_Q_TABLE, TASKS_FILE) 
+from app.config import (CHECK_EVERY_MINUTES, DATABASE_FILE, DONE_IN_GRAPH_FILE, LIVE_Q_TABLE, MODE, 
+                         NEO4J_PASSWORD, NEO4J_URI, NEO4J_USER, START_Q_TABLE, TASK_SOURCE, TASKS_FILE) 
 from app.database import Database 
-from app.engine import check_tasks, mark_ignored 
+from app.engine import check_tasks, mark_ignored
+from app.graph import GraphTaskRepository, connect 
 from app.smart import learn_from_response 
 from app.tasks import FakeTaskRepository 
  
@@ -33,7 +34,15 @@ def load_agent():
     return agent 
  
  
-repo = FakeTaskRepository(TASKS_FILE) 
+def make_repository(): 
+    """Where tasks come from: the knowledge graph, or the JSON file from Hands-on 4.""" 
+    if TASK_SOURCE == "graph": 
+        return GraphTaskRepository(connect(NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD), 
+DONE_IN_GRAPH_FILE) 
+    return FakeTaskRepository(TASKS_FILE) 
+ 
+ 
+repo = make_repository()  
 agent = load_agent() if MODE == "smart" else None 
 lock = threading.Lock()                  # one change to the learner at a time 
  
@@ -51,11 +60,13 @@ def run_checks():
  
 @asynccontextmanager 
 async def lifespan(app): 
+    if TASK_SOURCE == "graph": 
+        repo.check_connection() 
     scheduler = BackgroundScheduler() 
     scheduler.add_job(run_checks, "interval", minutes=CHECK_EVERY_MINUTES, 
 next_run_time=datetime.now()) 
     scheduler.start() 
-    print(f"Engine running in {MODE} mode") 
+    print(f"Engine running in {MODE} mode,  tasks from: {TASK_SOURCE}") 
     yield 
     scheduler.shutdown() 
  

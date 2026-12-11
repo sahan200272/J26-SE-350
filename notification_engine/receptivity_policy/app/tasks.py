@@ -12,6 +12,10 @@ class Task(BaseModel):
     deadline: datetime                                   # always includes the time zone 
     priority: Literal["critical", "high", "normal", "low"] 
     status: Literal["pending", "done"] = "pending" 
+    source_sentence: str | None = None
+    blocks: int = 0
+    important_people: int = 0
+    meeting_starts: list[datetime] = []
  
  
 class FakeTaskRepository: 
