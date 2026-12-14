@@ -56,8 +56,9 @@ def get_graph_snapshot(
     else:
         nodes_query = """
         MATCH (n)
-        WHERE NOT n:Conversation
+        WHERE NOT n:Conversation AND NOT n:ChangeLog
           AND n.key IS NOT NULL
+          AND coalesce(n['retracted'], false) = false
           AND ($include_private OR coalesce(n['sensitivity'], 'normal') <> 'private')
         RETURN n.key AS key,
                coalesce(n.name, n.key) AS name,
@@ -68,6 +69,8 @@ def get_graph_snapshot(
         edges_query = """
         MATCH (a)-[r]->(b)
         WHERE NOT a:Conversation AND NOT b:Conversation
+          AND NOT a:ChangeLog AND NOT b:ChangeLog
+          AND coalesce(a['retracted'], false) = false AND coalesce(b['retracted'], false) = false
           AND a.key IS NOT NULL AND b.key IS NOT NULL
           AND ($include_private OR (coalesce(a['sensitivity'], 'normal') <> 'private' AND coalesce(b['sensitivity'], 'normal') <> 'private'))
         RETURN a.key AS from_key,

@@ -181,6 +181,7 @@ def fetch_note_nodes(
             WHERE n IS NOT NULL
               AND n.key IS NOT NULL
               AND NOT any(l IN labels(n) WHERE l IN $excluded)
+              AND coalesce(n['retracted'], false) = false
               AND ($include_private OR coalesce(n['sensitivity'], 'normal') <> 'private')
             RETURN n.key AS key,
                    coalesce(n.name, n.key) AS name,
@@ -192,6 +193,7 @@ def fetch_note_nodes(
             MATCH (n)
             WHERE n.key IS NOT NULL
               AND NOT any(l IN labels(n) WHERE l IN $excluded)
+              AND coalesce(n['retracted'], false) = false
               AND ($include_private OR coalesce(n['sensitivity'], 'normal') <> 'private')
             RETURN n.key AS key,
                    coalesce(n.name, n.key) AS name,

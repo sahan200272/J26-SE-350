@@ -18,6 +18,12 @@ from pydantic import BaseModel, Field
 from extractor.glinerel_extractor import get_extractor
 from extractor.schema_mapper import ExtractionResult
 from graph_schema.adapters import triples_to_payload
+from graph_schema.conflict_audit import (
+    get_conflict_history,
+    get_retracted_entities,
+    restore_retracted_entity,
+)
+from graph_schema.conflict_resolver import ConflictPolicy
 from graph_schema.ingest import IngestResult, ingest_payload
 from graph_schema.models import Payload
 from graph_schema.schema import get_driver
@@ -73,6 +79,13 @@ class ObsidianReverseSyncRequest(BaseModel):
     auto_link: bool = Field(default=True, description="Autonomously inject [[WikiLinks]] into note prose.")
     dry_run: bool = Field(default=False, description="Preview changes without mutating notes or Neo4j.")
     refresh_vault: bool = Field(default=True, description="Refresh touched backlinks after ingestion.")
+
+
+class RestoreEntityRequest(BaseModel):
+    label: str = Field(..., min_length=1, description="NodeLabel of the retracted entity (e.g. Task, Event).")
+    key: str = Field(..., min_length=1, description="Normalized entity key or name.")
+    new_status: str = Field(default="open", description="Status assigned after restoring the entity.")
+    reason: str = Field(default="manual_restore", description="Audit reason recorded in :ChangeLog.")
 
 
 def _resolve_vault_config(vault_path: Optional[str] = None, include_private: Optional[bool] = None) -> VaultConfig:
@@ -138,15 +151,34 @@ def health_check() -> Dict[str, Any]:
         return {"status": "degraded", "database": str(exc)}
 
 
+def _run_ingest(
+    payload: Payload,
+    dry_run: bool = False,
+    conflict_policy: Optional[ConflictPolicy] = None,
+) -> IngestResult:
+    """Invoke ingest_payload while remaining backwards-compatible when conflict_policy is omitted."""
+    if conflict_policy is not None:
+        return ingest_payload(payload, dry_run=dry_run, conflict_policy=conflict_policy)
+    return ingest_payload(payload, dry_run=dry_run)
+
+
 @app.post("/ingest")
 def ingest_endpoint(
     payload: Payload,
     dry_run: bool = Query(default=False, description="Run ingestion in rolled-back transaction"),
     sync_obsidian: bool = Query(default=False, description="Incrementally sync touched notes to Obsidian vault"),
+    conflict_policy: Optional[ConflictPolicy] = Query(
+        default=None,
+        description="Conflict resolution policy: hybrid, recency_wins, or confidence_wins",
+    ),
 ) -> Dict[str, Any]:
-    """Ingest a validated graph Payload."""
+    """Ingest a validated graph Payload with RP-29 conflict resolution."""
     try:
-        result: IngestResult = ingest_payload(payload, dry_run=dry_run)
+        result: IngestResult = _run_ingest(
+            payload,
+            dry_run=dry_run,
+            conflict_policy=conflict_policy,
+        )
         resp = result.to_dict()
         obs_sync = _maybe_auto_sync_obsidian(result, dry_run=dry_run, sync_obsidian=sync_obsidian)
         if obs_sync is not None:
@@ -161,11 +193,19 @@ def ingest_triples_endpoint(
     req: TriplesRequest,
     dry_run: bool = Query(default=False, description="Run ingestion in rolled-back transaction"),
     sync_obsidian: bool = Query(default=False, description="Incrementally sync touched notes to Obsidian vault"),
+    conflict_policy: Optional[ConflictPolicy] = Query(
+        default=None,
+        description="Conflict resolution policy: hybrid, recency_wins, or confidence_wins",
+    ),
 ) -> Dict[str, Any]:
     """Convert triples to Payload and ingest."""
     try:
         payload = triples_to_payload(req.triples, source=req.source, timestamp=req.timestamp)
-        result: IngestResult = ingest_payload(payload, dry_run=dry_run)
+        result: IngestResult = _run_ingest(
+            payload,
+            dry_run=dry_run,
+            conflict_policy=conflict_policy,
+        )
         resp = result.to_dict()
         obs_sync = _maybe_auto_sync_obsidian(result, dry_run=dry_run, sync_obsidian=sync_obsidian)
         if obs_sync is not None:
@@ -201,6 +241,10 @@ def ingest_text_endpoint(
     req: TextExtractRequest,
     dry_run: bool = Query(default=False, description="Run Neo4j ingestion in rolled-back transaction"),
     sync_obsidian: bool = Query(default=False, description="Incrementally sync touched notes to Obsidian vault"),
+    conflict_policy: Optional[ConflictPolicy] = Query(
+        default=None,
+        description="Conflict resolution policy: hybrid, recency_wins, or confidence_wins",
+    ),
 ) -> Dict[str, Any]:
     """End-to-end local pipeline: Raw Text -> SauerkrautLM-GLiNEREL -> Neo4j Knowledge Graph."""
     if not req.text.strip():
@@ -217,7 +261,11 @@ def ingest_text_endpoint(
             entity_threshold=req.entity_threshold,
             relation_threshold=req.relation_threshold,
         )
-        ingestion: IngestResult = ingest_payload(extraction.payload, dry_run=dry_run)
+        ingestion: IngestResult = _run_ingest(
+            extraction.payload,
+            dry_run=dry_run,
+            conflict_policy=conflict_policy,
+        )
         resp: Dict[str, Any] = {
             "dry_run": dry_run,
             "extraction": extraction.model_dump(by_alias=True),
@@ -227,6 +275,51 @@ def ingest_text_endpoint(
         if obs_sync is not None:
             resp["obsidian_sync"] = obs_sync
         return resp
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/conflicts/history", tags=["Conflict Resolution"])
+def conflict_history_endpoint(
+    limit: int = Query(default=50, ge=1, le=200),
+    entity_key: Optional[str] = Query(default=None, description="Filter history by entity key"),
+    conflict_kind: Optional[str] = Query(default=None, description="Filter by conflict kind"),
+) -> Dict[str, Any]:
+    """Return recent :ChangeLog conflict resolution and retraction audit records."""
+    try:
+        return get_conflict_history(
+            limit=limit,
+            entity_key=entity_key,
+            conflict_kind=conflict_kind,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/conflicts/retracted", tags=["Conflict Resolution"])
+def retracted_entities_endpoint(
+    limit: int = Query(default=50, ge=1, le=200),
+) -> Dict[str, Any]:
+    """Return all soft-tombstoned entities currently marked retracted=true."""
+    try:
+        items = get_retracted_entities(limit=limit)
+        return {"count": len(items), "retracted_entities": items}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/conflicts/restore", tags=["Conflict Resolution"])
+def restore_entity_endpoint(req: RestoreEntityRequest) -> Dict[str, Any]:
+    """Restore a soft-tombstoned entity back to active graph status and log the action."""
+    try:
+        return restore_retracted_entity(
+            label=req.label,
+            key=req.key,
+            new_status=req.new_status,
+            reason=req.reason,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
