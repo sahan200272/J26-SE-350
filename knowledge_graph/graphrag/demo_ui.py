@@ -56,8 +56,9 @@ def get_graph_snapshot(
     else:
         nodes_query = """
         MATCH (n)
-        WHERE NOT n:Conversation
+        WHERE NOT n:Conversation AND NOT n:ChangeLog
           AND n.key IS NOT NULL
+          AND coalesce(n['retracted'], false) = false
           AND ($include_private OR coalesce(n['sensitivity'], 'normal') <> 'private')
         RETURN n.key AS key,
                coalesce(n.name, n.key) AS name,
@@ -68,6 +69,8 @@ def get_graph_snapshot(
         edges_query = """
         MATCH (a)-[r]->(b)
         WHERE NOT a:Conversation AND NOT b:Conversation
+          AND NOT a:ChangeLog AND NOT b:ChangeLog
+          AND coalesce(a['retracted'], false) = false AND coalesce(b['retracted'], false) = false
           AND a.key IS NOT NULL AND b.key IS NOT NULL
           AND ($include_private OR (coalesce(a['sensitivity'], 'normal') <> 'private' AND coalesce(b['sensitivity'], 'normal') <> 'private'))
         RETURN a.key AS from_key,
@@ -708,6 +711,7 @@ DEMO_HTML: str = r"""<!DOCTYPE html>
         <button onclick="loadPreset('office')">Office Sync</button>
         <button onclick="loadPreset('personal')">Personal & Aliases</button>
         <button onclick="loadPreset('correction')">Deadline Reschedule</button>
+        <button onclick="loadPreset('cancellation')">Cancel / Retract</button>
         <button onclick="loadPreset('unknown')">Unknown Intent</button>
       </div>
 
@@ -824,6 +828,7 @@ DEMO_HTML: str = r"""<!DOCTYPE html>
         <button class="tab-btn" id="tabBtnPaths" onclick="switchTab('tabPaths', this)">Ranked Traversal Paths</button>
         <button class="tab-btn" id="tabBtnModel" onclick="switchTab('tabModel', this)">ML Intent Evaluation</button>
         <button class="tab-btn" id="tabBtnCompare" onclick="switchTab('tabCompare', this)">Keyword Baseline Comparison</button>
+        <button class="tab-btn" id="tabBtnConflicts" onclick="switchTab('tabConflicts', this); loadConflictHistory();">Conflict &amp; Change Log</button>
         <button class="tab-btn" id="tabBtnContext" onclick="switchTab('tabContext', this)">Retrieved Context</button>
       </div>
 
@@ -950,6 +955,55 @@ DEMO_HTML: str = r"""<!DOCTYPE html>
         <div id="cmpGainList"></div>
       </div>
 
+      <!-- TAB 3: CONFLICT RESOLUTION & CHANGELOG (RP-29) -->
+      <div class="tab-content" id="tabConflicts">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <div style="font-size:0.77rem; color:var(--text);">
+            <strong>RP-29 Conflict &amp; Tombstone Audit:</strong> Tracks property conflicts, semantic contradictions, replacements, and soft-retracted entities.
+          </div>
+          <button onclick="loadConflictHistory()" class="outline-accent">Refresh Audit Log</button>
+        </div>
+        <div class="stat-grid" style="grid-template-columns: repeat(4, 1fr); margin-bottom:10px;">
+          <div class="stat-box"><div class="num" id="cfTotalLogged">0</div><div class="lbl">Total Audit Events</div></div>
+          <div class="stat-box"><div class="num" style="color:var(--success);" id="cfResolvedCount">0</div><div class="lbl">Resolved / Replaced</div></div>
+          <div class="stat-box"><div class="num" style="color:var(--warn);" id="cfRejectedCount">0</div><div class="lbl">Rejected (Protected)</div></div>
+          <div class="stat-box"><div class="num" style="color:var(--danger);" id="cfRetractedCount">0</div><div class="lbl">Active Tombstones</div></div>
+        </div>
+        <div style="overflow-x:auto; max-height:175px; border:1px solid var(--border); border-radius:6px; margin-bottom:10px;">
+          <table>
+            <thead>
+              <tr>
+                <th>Kind</th>
+                <th>Entity</th>
+                <th>Field / Rel</th>
+                <th>Old &rarr; New</th>
+                <th>Resolution</th>
+                <th>Reason</th>
+              </tr>
+            </thead>
+            <tbody id="conflictHistoryBody">
+              <tr><td colspan="6" style="color:var(--muted);">Click "Refresh Audit Log" to inspect :ChangeLog events.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div style="overflow-x:auto; max-height:130px; border:1px solid var(--border); border-radius:6px;">
+          <div style="font-size:0.73rem; color:var(--muted); padding:5px 10px; background:#fef2f2; border-bottom:1px solid var(--border); font-weight:600;">Soft-Tombstoned (Retracted) Entities:</div>
+          <table>
+            <thead>
+              <tr>
+                <th>Type</th>
+                <th>Entity</th>
+                <th>Retracted By</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="retractedEntitiesBody">
+              <tr><td colspan="4" style="color:var(--muted);">No soft-tombstoned entities.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       <!-- TAB 4: FORMATTED CONTEXT -->
       <div class="tab-content" id="tabContext">
         <pre class="md-box" id="contextBox">Execute a GraphRAG query to inspect the formatted Markdown context block sent to LLaMA 3.</pre>
@@ -1048,6 +1102,17 @@ const PRESETS = {
     ],
     relationships: [
       { from: { type: "Task", name: "Optimize WhisperX GPU memory" }, type: "DUE_ON", to: { type: "Deadline", name: "2026-10-28" }, op: "update" }
+    ]
+  },
+  cancellation: {
+    source: "voice_convo_20261020_cancel_task",
+    schema_version: "1.0",
+    timestamp: "2026-10-20T11:00:00Z",
+    entities: [
+      { type: "Task", name: "Optimize WhisperX GPU memory", op: "retract" }
+    ],
+    relationships: [
+      { from: { type: "Task", name: "Optimize WhisperX GPU memory" }, type: "DUE_ON", to: { type: "Deadline", name: "2026-10-28" }, op: "retract" }
     ]
   },
   unknown: {
@@ -1941,6 +2006,80 @@ async function runObsidianReverseSync() {
     out.textContent = "Reverse Sync Error: " + err.message;
   } finally {
     btn.disabled = false;
+  }
+}
+
+async function loadConflictHistory() {
+  try {
+    const [histRes, retRes] = await Promise.all([
+      fetch("/conflicts/history?limit=40"),
+      fetch("/conflicts/retracted?limit=40")
+    ]);
+    const hist = await histRes.json();
+    const ret = await retRes.json();
+    if (!histRes.ok || !retRes.ok) return;
+
+    const byRes = hist.by_resolution || {};
+    document.getElementById("cfTotalLogged").textContent = hist.total_logged || 0;
+    document.getElementById("cfResolvedCount").textContent = (byRes.accepted_incoming || 0) + (byRes.replaced || 0);
+    document.getElementById("cfRejectedCount").textContent = byRes.kept_existing || 0;
+    document.getElementById("cfRetractedCount").textContent = ret.count || 0;
+
+    const hBody = document.getElementById("conflictHistoryBody");
+    hBody.innerHTML = "";
+    const recs = hist.records || [];
+    if (recs.length === 0) {
+      hBody.innerHTML = `<tr><td colspan="6" style="color:var(--muted); text-align:center; padding:12px;">No conflict or retraction events logged yet.</td></tr>`;
+    } else {
+      recs.forEach(r => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td><span class="badge" style="display:inline-block; font-size:0.69rem; padding:2px 6px;">${r.conflict_kind}</span></td>
+          <td><strong>${r.entity_key}</strong> <span style="color:var(--muted); font-size:0.7rem;">(${r.entity_label})</span></td>
+          <td><code>${r.field_or_rel}</code></td>
+          <td style="font-size:0.73rem;">${r.old_value || "-"} &rarr; <strong>${r.new_value || "-"}</strong></td>
+          <td><span class="score-pill">${r.resolution}</span></td>
+          <td style="color:var(--muted); font-size:0.72rem;">${r.reason || ""}</td>
+        `;
+        hBody.appendChild(tr);
+      });
+    }
+
+    const rBody = document.getElementById("retractedEntitiesBody");
+    rBody.innerHTML = "";
+    const items = ret.retracted_entities || [];
+    if (items.length === 0) {
+      rBody.innerHTML = `<tr><td colspan="4" style="color:var(--muted); text-align:center; padding:10px;">No soft-tombstoned entities.</td></tr>`;
+    } else {
+      items.forEach(it => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td><span class="badge" style="display:inline-block; font-size:0.69rem;">${it.label}</span></td>
+          <td><strong>${it.name}</strong></td>
+          <td style="color:var(--muted); font-size:0.72rem;">${it.retracted_by || "-"}</td>
+          <td><button class="outline-accent" onclick="restoreEntity('${it.label}', '${String(it.key).replace(/'/g, "\\'")}')">Restore</button></td>
+        `;
+        rBody.appendChild(tr);
+      });
+    }
+  } catch (e) {
+    console.error("Failed loading conflict history:", e);
+  }
+}
+
+async function restoreEntity(label, key) {
+  try {
+    const res = await fetch("/conflicts/restore", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ label: label, key: key, new_status: "open", reason: "restored_from_demo_ui" })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Restore failed");
+    await loadConflictHistory();
+    await loadFullGraph();
+  } catch (e) {
+    alert("Restore error: " + e.message);
   }
 }
 

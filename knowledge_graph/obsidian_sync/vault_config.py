@@ -34,8 +34,8 @@ LABEL_TO_FOLDER: Dict[str, str] = {
     "Item": "Items",
 }
 
-# Provenance-only labels excluded from Obsidian note generation by default
-EXCLUDED_LABELS: Set[str] = {"Conversation"}
+# Provenance & audit labels excluded from Obsidian note generation by default
+EXCLUDED_LABELS: Set[str] = {"Conversation", "ChangeLog"}
 
 # Characters forbidden in cross-platform filenames or Obsidian WikiLink targets
 _ILLEGAL_FILENAME_RE = re.compile(r'[/\\:*?"<>|#\[\]^]+')
