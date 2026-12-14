@@ -34,6 +34,7 @@ credentials.json
 *.opus
 *.mp3
 knowledge_graph/neo4j_data/
+knowledge_graph/obsidian_vault/
 .env
 *.m4a
 *.aac
