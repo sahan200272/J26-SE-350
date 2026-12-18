@@ -16,8 +16,9 @@ import sys
 import time
 from pathlib import Path
 
-DEFAULT_INBOX = Path(r"D:\SLIIT\Research\05 - Implementation\c1_inbox")
-DEFAULT_OUTPUTS = Path(r"D:\SLIIT\Research\05 - Implementation\c1_outputs")
+_DATA = Path(r"D:\SLIIT\Research\03 - My Component\03 - Source Code and Implementation")
+DEFAULT_INBOX = _DATA / "c1_inbox"
+DEFAULT_OUTPUTS = _DATA / "c1_outputs"
 
 
 class ClockTracker:
@@ -47,6 +48,24 @@ class ClockTracker:
         return self.measurements[-1]
 
 
+def build_post(args, engine, outputs: Path, log):
+    """The structured-output processor (diarization + NER + C1->C2 record + delivery)."""
+    from hub_speech_pipeline.delivery.handoff import Delivery
+    from hub_speech_pipeline.ner.statistical import make_tagger
+    from hub_speech_pipeline.structured.processor import SessionProcessor
+
+    diarizer = None
+    if not args.no_diarization:
+        from hub_speech_pipeline.diarization.engine import PyannoteDiarizer
+
+        diarizer = PyannoteDiarizer(threads=args.threads)
+        log(f"[diarization] {diarizer.info['diarization_model']} loaded in {diarizer.load_s:.1f} s")
+    tagger = make_tagger(args.ner, **({"model_dir": args.gliner_model} if args.ner == "gliner" else {}))
+    limits = {k: v for k, v in (("min_speakers", args.min_speakers), ("max_speakers", args.max_speakers)) if v}
+    return SessionProcessor(tagger, Delivery(outputs, args.c2_inbox, log=log), diarizer=diarizer,
+                            load_audio=engine.load_audio, asr_info=engine.info, speaker_limits=limits, log=log)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--model", default="base", choices=["base", "small"])
@@ -63,6 +82,14 @@ def main(argv: list[str] | None = None) -> int:
                         help="live mode: exit after N sessions that were not complete at start have completed")
     parser.add_argument("--max-minutes", type=float, help="exit after this many minutes in any case")
     parser.add_argument("--session", action="append", help="only these session IDs")
+    parser.add_argument("--structured", action="store_true",
+                        help="after each session: diarize, NER, build the C1->C2 record and deliver it")
+    parser.add_argument("--no-diarization", action="store_true", help="baseline: every word Speaker 1")
+    parser.add_argument("--ner", default="rules", choices=["rules", "spacy", "gliner"])
+    parser.add_argument("--gliner-model", type=Path, help="local GLiNER model folder (with --ner gliner)")
+    parser.add_argument("--c2-inbox", type=Path, help="folder Component 2 reads transcripts from")
+    parser.add_argument("--min-speakers", type=int)
+    parser.add_argument("--max-speakers", type=int)
     args = parser.parse_args(argv)
 
     # Offline first, before anything imports whisperx / huggingface_hub / pyannote.
@@ -84,8 +111,9 @@ def main(argv: list[str] | None = None) -> int:
     log(f"[asr] WhisperX {args.model} ({args.compute_type}, cpu, {args.threads} threads) and the "
         f"English aligner loaded in {engine.load_s:.1f} s")
     clock = ClockTracker(args.serial, args.clock_refresh_min * 60, log)
+    post = build_post(args, engine, outputs, log) if args.structured else None
     watchdog = Watchdog(args.inbox, outputs, engine, clock=clock, log=log,
-                        sessions=set(args.session) if args.session else None)
+                        sessions=set(args.session) if args.session else None, post=post)
     log(f"[watchdog] polling {args.inbox} every {args.interval_ms:.0f} ms -> {outputs}")
     already = watchdog.completed_sessions()
     deadline = time.monotonic() + args.max_minutes * 60 if args.max_minutes else None

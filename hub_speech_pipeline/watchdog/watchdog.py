@@ -15,6 +15,11 @@ Rules (H1):
 * A session is **complete** only when its manifest has arrived (stable, parses) and every file
   it lists is present and processed - the manifest can arrive before the last ``.opus``. Then
   the session transcript (Markdown + JSON) is written once.
+* **Structured output (optional ``post`` processor):** once a session is complete, the
+  speaker-attributed, entity-annotated C1->C2 record is built and delivered
+  (:mod:`hub_speech_pipeline.structured.processor`). A failure there never stops the
+  watchdog: it is recorded in the state and retried on later polls (at most
+  ``POST_MAX_ATTEMPTS`` times); delivery retries are driven by ``post.tick()`` every poll.
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ from hub_speech_pipeline.tools.verify_session import TEMP_FILE, creation_time_ns
 STATE_SCHEMA = "c1-hub-state/0.1"
 CHUNK_SCHEMA = "c1-chunk/0.1"
 MANIFEST_SCHEMA = "c1-manifest/0.1"
+POST_MAX_ATTEMPTS = 3
 BACKLOG_THRESHOLD_S = 60  # processed this long after arrival: latency is not a live measurement
 
 
@@ -92,12 +98,12 @@ class State:
 class Watchdog:
     def __init__(self, inbox: Path, outputs: Path, engine: Engine,
                  clock: Callable[[], dict | None] = lambda: None, log: Callable[[str], None] = print,
-                 now_ns: Callable[[], int] = time.time_ns, sessions: set[str] | None = None):
+                 now_ns: Callable[[], int] = time.time_ns, sessions: set[str] | None = None, post=None):
         inbox, outputs = Path(inbox).resolve(), Path(outputs).resolve()
         if outputs == inbox or inbox in outputs.parents:
             raise ValueError("outputs must not be inside the read-only inbox")
         self.inbox, self.outputs, self.engine = inbox, outputs, engine
-        self.clock, self.log, self.now_ns, self.only = clock, log, now_ns, sessions
+        self.clock, self.log, self.now_ns, self.only, self.post = clock, log, now_ns, sessions, post
         self.state = State(outputs / "state.json")
         self._previous: dict[str, tuple[int, int]] = {}  # rel path -> (size, mtime_ns), last poll
         self._first_seen: dict[tuple[str, int], int] = {}
@@ -134,6 +140,12 @@ class Watchdog:
         for sid in sorted(snapshot):
             self._advance(sid, snapshot[sid], stable)
         self._previous = current
+        if self.post is not None:
+            for sid in sorted(snapshot):
+                st = self.state.session(sid)
+                if st["completed"] and not st.get("structured_done") and st.get("structured_attempts", 0) < POST_MAX_ATTEMPTS:
+                    self._run_post(sid)
+            self.post.tick()
         return self.processed_count - before
 
     def run(self, interval_s: float = 0.2, until_idle: bool = False, idle_polls: int = 10,
@@ -306,6 +318,26 @@ class Watchdog:
         st["completed_at"] = ns_to_iso(self.now_ns())
         self.state.save()
         self.log(f"[watchdog] {sid}: session complete, {len(docs)} chunks -> {sid}_transcript.md/.json")
+        if self.post is not None:
+            self._run_post(sid, doc, manifest)
+
+    def _run_post(self, sid: str, doc: dict | None = None, manifest: dict | None = None) -> None:
+        st = self.state.session(sid)
+        st["structured_attempts"] = st.get("structured_attempts", 0) + 1
+        try:
+            if doc is None:
+                doc = json.loads((self.outputs / sid / f"{sid}_transcript.json").read_text(encoding="utf-8"))
+            if manifest is None:
+                manifest = json.loads((self.inbox / sid / f"{sid}_manifest.json").read_text(encoding="utf-8"))
+            paths = {int(seq): self.inbox / sid / f"{sid}_{int(seq):05d}.opus" for seq in st["processed"]}
+            record = self.post.process(doc, manifest, paths)
+            st["structured_done"] = True
+            st["structured_status"] = record["status"]
+            st.pop("structured_error", None)
+        except Exception as e:  # noqa: BLE001 - the watchdog must keep running
+            st["structured_error"] = f"{type(e).__name__}: {e}"
+            self.log(f"[watchdog] {sid}: structured output failed (attempt {st['structured_attempts']}): {e}")
+        self.state.save()
 
     def _warn_once(self, key: str, message: str) -> None:
         if key not in self._warned:
