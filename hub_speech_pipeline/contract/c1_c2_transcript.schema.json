@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "c1-c2-transcript/1.0",
+  "title": "Component 1 -> Component 2 structured transcript (DRAFT, pending agreement with C2)",
+  "description": "One record per recording session: speaker-attributed, entity-annotated transcript with timestamps, confidence values and processing metadata (proposal FR9, FR10, Table 8). Times are seconds on the session timeline (0 = the user pressed Start). The companion Markdown file carries the same turns in the format C2's parser reads.",
+  "type": "object",
+  "required": ["schema_version", "recording_id", "status", "recording", "speakers", "turns", "entities", "processing", "quality"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": "c1-c2-transcript/1.0"},
+    "recording_id": {"type": "string", "pattern": "^[0-9]{8}T[0-9]{6}_[0-9a-f]{4}$"},
+    "status": {"enum": ["ok", "no_speech"]},
+    "c2_markdown_file": {"type": ["string", "null"]},
+    "recording": {
+      "type": "object",
+      "required": ["started_at", "ended_at", "session_duration_s", "speech_duration_s", "chunk_count", "sample_rate", "source"],
+      "properties": {
+        "started_at": {"type": ["string", "null"], "description": "phone wall clock, ISO 8601 with offset"},
+        "ended_at": {"type": ["string", "null"]},
+        "session_duration_s": {"type": ["number", "null"], "minimum": 0},
+        "speech_duration_s": {"type": "number", "minimum": 0},
+        "chunk_count": {"type": "integer", "minimum": 0},
+        "chunks": {"type": "array", "items": {"type": "object", "required": ["seq", "start_s", "end_s", "audio_sha256"],
+          "properties": {"seq": {"type": "integer"}, "start_s": {"type": "number"}, "end_s": {"type": "number"}, "audio_sha256": {"type": "string"}}}},
+        "failed_chunks": {"type": "array", "items": {"type": "integer"}},
+        "pause_intervals": {"type": ["array", "null"]},
+        "sample_rate": {"type": "integer"},
+        "source": {"type": "string"},
+        "app_version": {"type": ["string", "null"]}
+      }
+    },
+    "speakers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "label", "turn_count", "word_count", "speech_s"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "pattern": "^S[0-9]+$"},
+          "label": {"type": "string", "pattern": "^Speaker [0-9]+$"},
+          "diarization_label": {"type": ["string", "null"]},
+          "turn_count": {"type": "integer", "minimum": 0},
+          "word_count": {"type": "integer", "minimum": 0},
+          "speech_s": {"type": "number", "minimum": 0}
+        }
+      }
+    },
+    "turns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "speaker", "start_s", "end_s", "text", "words", "entity_ids", "confidence"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "pattern": "^t[0-9]{4,}$"},
+          "speaker": {"type": "string", "pattern": "^Speaker [0-9]+$"},
+          "start_s": {"type": "number", "minimum": 0},
+          "end_s": {"type": "number", "minimum": 0},
+          "text": {"type": "string", "minLength": 1},
+          "chunk_seqs": {"type": "array", "items": {"type": "integer"}},
+          "confidence": {
+            "type": "object",
+            "properties": {
+              "asr_word_score_mean": {"type": ["number", "null"]},
+              "speaker_assignment_mean": {"type": ["number", "null"]}
+            }
+          },
+          "entity_ids": {"type": "array", "items": {"type": "string"}},
+          "words": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["word", "start_s", "end_s", "char_start", "char_end"],
+              "properties": {
+                "word": {"type": "string"},
+                "start_s": {"type": ["number", "null"]},
+                "end_s": {"type": ["number", "null"]},
+                "char_start": {"type": "integer"},
+                "char_end": {"type": "integer"},
+                "score": {"type": ["number", "null"]},
+                "speaker_confidence": {"type": ["number", "null"]},
+                "time_estimated": {"type": "boolean"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "entities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "type", "text", "turn_id", "speaker", "char_start", "char_end", "start_s", "end_s", "confidence", "source"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "pattern": "^e[0-9]{4,}$"},
+          "type": {"enum": ["PERSON", "DATE_TIME", "TASK", "LOCATION", "EVENT"]},
+          "text": {"type": "string", "minLength": 1},
+          "turn_id": {"type": "string"},
+          "speaker": {"type": "string", "pattern": "^Speaker [0-9]+$"},
+          "char_start": {"type": "integer", "minimum": 0},
+          "char_end": {"type": "integer", "minimum": 1},
+          "start_s": {"type": ["number", "null"]},
+          "end_s": {"type": ["number", "null"]},
+          "confidence": {
+            "type": "object",
+            "required": ["entity", "asr_word_score_mean", "speaker_assignment_mean"],
+            "properties": {
+              "entity": {"type": ["number", "null"], "description": "tagger probability; null when the tagger gives none (rules, spaCy)"},
+              "asr_word_score_mean": {"type": ["number", "null"]},
+              "speaker_assignment_mean": {"type": ["number", "null"]}
+            }
+          },
+          "source": {"type": "string"}
+        }
+      }
+    },
+    "processing": {
+      "type": "object",
+      "required": ["pipeline_version", "created_at", "models", "stage_timing_ms", "offline"],
+      "properties": {
+        "pipeline_version": {"type": "string"},
+        "created_at": {"type": "string"},
+        "models": {"type": "object"},
+        "stage_timing_ms": {"type": "object"},
+        "rtf": {"type": ["number", "null"]},
+        "offline": {"type": "object", "required": ["network_attempts_blocked"],
+          "properties": {"network_attempts_blocked": {"type": "array"}}}
+      }
+    },
+    "quality": {
+      "type": "object",
+      "required": ["diarized", "warnings"],
+      "properties": {
+        "diarized": {"type": "boolean"},
+        "warnings": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  }
+}
