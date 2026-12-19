@@ -26,7 +26,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--session", action="append", required=True)
     p.add_argument("--c2-inbox", type=Path)
     p.add_argument("--no-diarization", action="store_true")
-    p.add_argument("--ner", default="rules", choices=["rules", "spacy", "gliner"])
+    p.add_argument("--ner", default="rules", choices=["rules", "spacy", "gliner", "gliner+rules"])
     p.add_argument("--gliner-model", type=Path)
     p.add_argument("--threads", type=int, default=4)
     p.add_argument("--min-speakers", type=int)
@@ -57,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         from hub_speech_pipeline.diarization.engine import PyannoteDiarizer
 
         diarizer = PyannoteDiarizer(threads=args.threads)
-    tagger = make_tagger(args.ner, **({"model_dir": args.gliner_model} if args.ner == "gliner" else {}))
+    tagger = make_tagger(args.ner, **({"model_dir": args.gliner_model} if args.ner.startswith("gliner") else {}))
     limits = {k: v for k, v in (("min_speakers", args.min_speakers), ("max_speakers", args.max_speakers)) if v}
     proc = SessionProcessor(tagger, Delivery(args.outputs, args.c2_inbox, verify=verify), diarizer=diarizer,
                             load_audio=lambda path: whisperx.load_audio(str(path)), speaker_limits=limits)

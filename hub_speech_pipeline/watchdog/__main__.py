@@ -60,7 +60,7 @@ def build_post(args, engine, outputs: Path, log):
 
         diarizer = PyannoteDiarizer(threads=args.threads)
         log(f"[diarization] {diarizer.info['diarization_model']} loaded in {diarizer.load_s:.1f} s")
-    tagger = make_tagger(args.ner, **({"model_dir": args.gliner_model} if args.ner == "gliner" else {}))
+    tagger = make_tagger(args.ner, **({"model_dir": args.gliner_model} if args.ner.startswith("gliner") else {}))
     limits = {k: v for k, v in (("min_speakers", args.min_speakers), ("max_speakers", args.max_speakers)) if v}
     return SessionProcessor(tagger, Delivery(outputs, args.c2_inbox, log=log), diarizer=diarizer,
                             load_audio=engine.load_audio, asr_info=engine.info, speaker_limits=limits, log=log)
@@ -85,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--structured", action="store_true",
                         help="after each session: diarize, NER, build the C1->C2 record and deliver it")
     parser.add_argument("--no-diarization", action="store_true", help="baseline: every word Speaker 1")
-    parser.add_argument("--ner", default="rules", choices=["rules", "spacy", "gliner"])
+    parser.add_argument("--ner", default="rules", choices=["rules", "spacy", "gliner", "gliner+rules"])
     parser.add_argument("--gliner-model", type=Path, help="local GLiNER model folder (with --ner gliner)")
     parser.add_argument("--c2-inbox", type=Path, help="folder Component 2 reads transcripts from")
     parser.add_argument("--min-speakers", type=int)
