@@ -48,7 +48,7 @@ class ClockTracker:
         return self.measurements[-1]
 
 
-def build_post(args, engine, outputs: Path, log):
+def build_post(args, engine, outputs: Path, log, monitor=None, hardware=None):
     """The structured-output processor (diarization + NER + C1->C2 record + delivery)."""
     from hub_speech_pipeline.delivery.handoff import Delivery
     from hub_speech_pipeline.ner.statistical import make_tagger
@@ -58,18 +58,23 @@ def build_post(args, engine, outputs: Path, log):
     if not args.no_diarization:
         from hub_speech_pipeline.diarization.engine import PyannoteDiarizer
 
-        diarizer = PyannoteDiarizer(threads=args.threads)
-        log(f"[diarization] {diarizer.info['diarization_model']} loaded in {diarizer.load_s:.1f} s")
-    tagger = make_tagger(args.ner, **({"model_dir": args.gliner_model} if args.ner.startswith("gliner") else {}))
+        diarizer = PyannoteDiarizer(threads=args.threads, device=args.torch_device)
+        log(f"[diarization] {diarizer.info['diarization_model']} loaded on {args.torch_device} "
+            f"in {diarizer.load_s:.1f} s")
+    gliner_kw = {"model_dir": args.gliner_model, "device": args.torch_device}
+    tagger = make_tagger(args.ner, **(gliner_kw if args.ner.startswith("gliner") else {}))
     limits = {k: v for k, v in (("min_speakers", args.min_speakers), ("max_speakers", args.max_speakers)) if v}
     return SessionProcessor(tagger, Delivery(outputs, args.c2_inbox, log=log), diarizer=diarizer,
-                            load_audio=engine.load_audio, asr_info=engine.info, speaker_limits=limits, log=log)
+                            load_audio=engine.load_audio, asr_info=engine.info, speaker_limits=limits, log=log,
+                            monitor=monitor, hardware=hardware)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--model", default="base", choices=["base", "small"])
-    parser.add_argument("--compute-type", default="int8")
+    parser.add_argument("--compute-type", help="default: int8 on CPU, float16 on GPU")
+    parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"],
+                        help="auto: GPU when one is usable, else CPU; cuda: fail if there is no GPU")
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--inbox", type=Path, default=DEFAULT_INBOX)
@@ -98,22 +103,37 @@ def main(argv: list[str] | None = None) -> int:
     offline_env = enforce_offline()
     from hub_speech_pipeline.asr.engine import WhisperXEngine
     from hub_speech_pipeline.asr.models import ModelMissingError
+    from hub_speech_pipeline.common.device import DeviceUnavailable, default_compute_type, resolve_device
+    from hub_speech_pipeline.common.resources import ResourceMonitor, hardware_info
     from hub_speech_pipeline.watchdog.watchdog import Watchdog
+
+    try:
+        asr_device = resolve_device(args.device, "ctranslate2")
+        args.torch_device = resolve_device(args.device, "torch")
+    except DeviceUnavailable as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 4
+    args.compute_type = args.compute_type or default_compute_type(asr_device)
+    hardware = hardware_info()
 
     log = lambda message: print(f"{dt.datetime.now().strftime('%H:%M:%S.%f')[:-3]} {message}", flush=True)  # noqa: E731
     outputs = args.outputs / f"whisperx-{args.model}-{args.compute_type}"
     started = dt.datetime.now().astimezone()
     try:
-        engine = WhisperXEngine(args.model, args.compute_type, "en", args.threads, args.batch_size)
+        engine = WhisperXEngine(args.model, args.compute_type, "en", args.threads, args.batch_size, asr_device)
     except ModelMissingError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 3
-    log(f"[asr] WhisperX {args.model} ({args.compute_type}, cpu, {args.threads} threads) and the "
+    gpus = ", ".join(g["name"] for g in hardware["gpus"]) or "none"
+    log(f"[hw] {hardware['cpu']} ({hardware['cpu_logical_cores']} threads), {hardware['ram_total_gb']} GB RAM, "
+        f"GPU: {gpus}; ASR on {asr_device}, diarization/NER on {args.torch_device}")
+    log(f"[asr] WhisperX {args.model} ({args.compute_type}, {asr_device}, {args.threads} threads) and the "
         f"English aligner loaded in {engine.load_s:.1f} s")
     clock = ClockTracker(args.serial, args.clock_refresh_min * 60, log)
-    post = build_post(args, engine, outputs, log) if args.structured else None
+    monitor = ResourceMonitor().start()
+    post = build_post(args, engine, outputs, log, monitor, hardware) if args.structured else None
     watchdog = Watchdog(args.inbox, outputs, engine, clock=clock, log=log,
-                        sessions=set(args.session) if args.session else None, post=post)
+                        sessions=set(args.session) if args.session else None, post=post, monitor=monitor)
     log(f"[watchdog] polling {args.inbox} every {args.interval_ms:.0f} ms -> {outputs}")
     already = watchdog.completed_sessions()
     deadline = time.monotonic() + args.max_minutes * 60 if args.max_minutes else None
@@ -129,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
         watchdog.run(args.interval_ms / 1000, until_idle=args.until_idle, stop=stop)
     except KeyboardInterrupt:
         log("[watchdog] stopped")
+    monitor.stop()
     if args.serial:
         clock.measure()  # a closing measurement shows the drift over the run
     summary = {
@@ -138,6 +159,8 @@ def main(argv: list[str] | None = None) -> int:
         "model_load_s": round(engine.load_s, 2),
         "offline_env": offline_env,
         "network_attempts_blocked": blocked_attempts(),
+        "hardware": hardware,
+        "resources": {"run": monitor.summary()} | monitor.stage_summaries(),
         "clock_measurements": clock.measurements,
         "chunks_processed": watchdog.processed_count,
         "incomplete_sessions": watchdog.incomplete_sessions(),

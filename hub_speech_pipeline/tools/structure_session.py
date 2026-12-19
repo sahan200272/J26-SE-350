@@ -29,6 +29,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--ner", default="rules", choices=["rules", "spacy", "gliner", "gliner+rules"])
     p.add_argument("--gliner-model", type=Path)
     p.add_argument("--threads", type=int, default=4)
+    p.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"],
+                   help="diarization and GLiNER: GPU when usable (auto), CPU, or GPU-or-fail (cuda)")
     p.add_argument("--min-speakers", type=int)
     p.add_argument("--max-speakers", type=int)
     p.add_argument("--verify-with-c2", action="store_true")
@@ -39,6 +41,8 @@ def main(argv: list[str] | None = None) -> int:
     enforce_offline()
     import whisperx  # decoding only (ffmpeg); after enforce_offline()
 
+    from hub_speech_pipeline.common.device import DeviceUnavailable, resolve_device
+    from hub_speech_pipeline.common.resources import hardware_info
     from hub_speech_pipeline.delivery.handoff import Delivery
     from hub_speech_pipeline.ner.statistical import make_tagger
     from hub_speech_pipeline.structured.processor import SessionProcessor
@@ -52,15 +56,25 @@ def main(argv: list[str] | None = None) -> int:
             t = parse_transcript_file(md)
             print(f"[c2 parser] {t.recording_id}: {len(t.turns)} turns, speakers={t.speakers}, started_at={t.started_at}")
 
+    try:
+        device = resolve_device(args.device, "torch")
+    except DeviceUnavailable as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 4
+    hardware = hardware_info()
+    print(f"[hw] {hardware['cpu']}, {hardware['ram_total_gb']} GB RAM, "
+          f"GPU: {', '.join(g['name'] for g in hardware['gpus']) or 'none'}; diarization/NER on {device}")
     diarizer = None
     if not args.no_diarization:
         from hub_speech_pipeline.diarization.engine import PyannoteDiarizer
 
-        diarizer = PyannoteDiarizer(threads=args.threads)
-    tagger = make_tagger(args.ner, **({"model_dir": args.gliner_model} if args.ner.startswith("gliner") else {}))
+        diarizer = PyannoteDiarizer(threads=args.threads, device=device)
+    gliner_kw = {"model_dir": args.gliner_model, "device": device}
+    tagger = make_tagger(args.ner, **(gliner_kw if args.ner.startswith("gliner") else {}))
     limits = {k: v for k, v in (("min_speakers", args.min_speakers), ("max_speakers", args.max_speakers)) if v}
     proc = SessionProcessor(tagger, Delivery(args.outputs, args.c2_inbox, verify=verify), diarizer=diarizer,
-                            load_audio=lambda path: whisperx.load_audio(str(path)), speaker_limits=limits)
+                            load_audio=lambda path: whisperx.load_audio(str(path)), speaker_limits=limits,
+                            hardware=hardware)
     failed = 0
     for sid in args.session:
         doc = json.loads((args.outputs / sid / f"{sid}_transcript.json").read_text(encoding="utf-8"))

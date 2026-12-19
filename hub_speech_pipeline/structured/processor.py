@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Callable
 
 from hub_speech_pipeline.common.offline import blocked_attempts
+from hub_speech_pipeline.common.resources import ResourceMonitor
 from hub_speech_pipeline.contract import record as contract
 from hub_speech_pipeline.diarization.assign import assign_speakers, build_turns, fill_word_times
 from hub_speech_pipeline.diarization.session_audio import SessionAudio
@@ -40,15 +41,27 @@ def session_words(session_doc: dict) -> list[dict]:
 class SessionProcessor:
     def __init__(self, tagger, delivery, diarizer=None, load_audio: Callable[[Path], object] | None = None,
                  asr_info: dict | None = None, speaker_limits: dict | None = None,
-                 max_pause_s: float = 2.0, log: Callable[[str], None] = print):
+                 max_pause_s: float = 2.0, log: Callable[[str], None] = print, monitor=None,
+                 hardware: dict | None = None):
         if diarizer is not None and load_audio is None:
             raise ValueError("diarization needs load_audio")
         self.tagger, self.delivery, self.diarizer, self.load_audio = tagger, delivery, diarizer, load_audio
         self.asr_info = asr_info or {}
         self.speaker_limits = speaker_limits or {}
         self.max_pause_s, self.log = max_pause_s, log
+        self.monitor, self.hardware = monitor, hardware  # resource sampling, hardware description
 
     def process(self, session_doc: dict, manifest: dict, audio_paths: dict[int, Path]) -> dict:
+        own = self.monitor is None
+        monitor = ResourceMonitor().start() if own else self.monitor
+        since = monitor.mark()
+        try:
+            return self._process(session_doc, manifest, audio_paths, monitor, since)
+        finally:
+            if own:
+                monitor.stop()
+
+    def _process(self, session_doc, manifest, audio_paths, monitor, since) -> dict:
         sid = session_doc["session_id"]
         timing: dict[str, float] = {
             "asr_total_ms": round(sum(c["timing"]["total_ms"] for c in session_doc.get("chunks", [])), 1)}
@@ -62,7 +75,8 @@ class SessionProcessor:
                       for c in sorted(session_doc["chunks"], key=lambda c: c["seq"]) if c["seq"] in audio_paths]
             audio = SessionAudio(pieces)
             timing["diarization_decode_ms"] = round((time.perf_counter() - t) * 1000, 1)
-            result = self.diarizer.diarize(audio.audio, audio.sample_rate, **self.speaker_limits)
+            with monitor.stage("diarization"):
+                result = self.diarizer.diarize(audio.audio, audio.sample_rate, **self.speaker_limits)
             timing["diarization_ms"] = result.elapsed_ms
             diar_turns = audio.map_turns(result.exclusive_turns)
             diar_info = dict(self.diarizer.info) | {"speakers_found": len(result.speakers),
@@ -82,7 +96,8 @@ class SessionProcessor:
         if estimated:
             warnings.append(f"{estimated} words had no aligner timestamp; times estimated from neighbours")
         timing["attribution_ms"] = round((time.perf_counter() - t) * 1000, 1)
-        entities, timing["ner_ms"] = annotate_turns(turns, self.tagger)
+        with monitor.stage("ner"):
+            entities, timing["ner_ms"] = annotate_turns(turns, self.tagger)
         t = time.perf_counter()
         models = {"asr": self.asr_info, "diarization": diar_info, "ner": self.tagger.info}
         rec = contract.build_record(session_doc, manifest, turns, entities, models, timing, blocked_attempts(),
@@ -95,6 +110,9 @@ class SessionProcessor:
         timing["contract_ms"] = round((time.perf_counter() - t) * 1000, 1)
         rec["processing"]["stage_timing_ms"] = timing
         rec["processing"]["postprocess_wall_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+        rec["processing"]["resources"] = monitor.stage_summaries(since)
+        if self.hardware is not None:
+            rec["processing"]["hardware"] = self.hardware
         self.delivery.submit(rec, markdown, errors)
         self.log(f"[c1->c2] {sid}: {len(rec['speakers'])} speakers, {len(turns)} turns, {len(entities)} entities "
                  f"({', '.join(f'{k} {v:.0f} ms' for k, v in timing.items())})")

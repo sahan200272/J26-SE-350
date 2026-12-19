@@ -183,6 +183,8 @@ class ContractTest(unittest.TestCase):
         self.assertEqual(rec["turns"][1]["chunk_seqs"], [1])
         self.assertTrue(rec["quality"]["diarized"])
         self.assertIn("diarization_ms", rec["processing"]["stage_timing_ms"])
+        self.assertEqual(set(rec["processing"]["resources"]), {"diarization", "ner"})
+        self.assertGreaterEqual(rec["processing"]["resources"]["ner"]["samples"], 1)
 
     def test_markdown_matches_c2_format(self):
         rec, (_, markdown, _) = processed()

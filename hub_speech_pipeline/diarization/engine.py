@@ -1,4 +1,4 @@
-"""Speaker diarization with pyannote ``speaker-diarization-community-1`` on CPU, offline.
+"""Speaker diarization with pyannote ``speaker-diarization-community-1`` on CPU or GPU, offline.
 
 The pipeline (pyannote.audio 4.x; segmentation + WeSpeaker embedding + PLDA/VBx clustering)
 is read from the local Hugging Face cache only. :func:`enforce_offline` runs before pyannote
@@ -72,7 +72,7 @@ def _turns(annotation) -> list[SpeakerTurn]:
 
 
 class PyannoteDiarizer:
-    def __init__(self, threads: int | None = None):
+    def __init__(self, threads: int | None = None, device: str = "cpu"):
         self.offline_env = enforce_offline()
         missing = missing_files()
         if missing:
@@ -87,13 +87,13 @@ class PyannoteDiarizer:
         self._torch = torch
         start = time.perf_counter()
         self.pipeline = Pipeline.from_pretrained(str(snapshot_dir()))
-        self.pipeline.to(torch.device("cpu"))
+        self.pipeline.to(torch.device(device))
         self.load_s = time.perf_counter() - start
         self.info = {
             "diarization_model": REPO_ID,
             "revision": REVISION,
             "license": LICENSE,
-            "device": "cpu",
+            "device": device,
             "threads": torch.get_num_threads(),
             "pyannote_audio": importlib.metadata.version("pyannote.audio"),
             "strategy": "whole-session (chunks concatenated, one pass)",
