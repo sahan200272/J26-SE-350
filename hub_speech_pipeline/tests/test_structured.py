@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from hub_speech_pipeline.contract import record as contract
-from hub_speech_pipeline.delivery.handoff import CANCELLED, DELIVERED, PENDING, REJECTED, Delivery
+from hub_speech_pipeline.delivery.handoff import CANCELLED, DELIVERED, NO_SPEECH, PENDING, REJECTED, Delivery
 from hub_speech_pipeline.diarization.assign import (SpeakerTurn, assign_speakers, build_turns,
                                                     fill_word_times, speaker_names)
 from hub_speech_pipeline.diarization.session_audio import SessionAudio
@@ -183,6 +183,8 @@ class ContractTest(unittest.TestCase):
         self.assertEqual(rec["turns"][1]["chunk_seqs"], [1])
         self.assertTrue(rec["quality"]["diarized"])
         self.assertIn("diarization_ms", rec["processing"]["stage_timing_ms"])
+        self.assertEqual(set(rec["processing"]["resources"]), {"diarization", "ner"})
+        self.assertGreaterEqual(rec["processing"]["resources"]["ner"]["samples"], 1)
 
     def test_markdown_matches_c2_format(self):
         rec, (_, markdown, _) = processed()
@@ -326,6 +328,14 @@ class DeliveryTest(unittest.TestCase):
         d.submit(self.rec, self.md, [])
         d.cancel(SID, "test")
         self.assertEqual(d.status(SID)["status"], CANCELLED)
+        self.assertEqual(d.pending(), [])
+
+    def test_no_speech_is_kept_in_the_outbox(self):
+        self.inbox.mkdir()
+        d = self.make()
+        entry = d.submit(dict(self.rec, status="no_speech"), None, [])
+        self.assertEqual((entry["status"], entry["files"]), (NO_SPEECH, [f"{SID}.c1.json"]))
+        self.assertEqual(list(self.inbox.iterdir()), [], "nothing delivered")
         self.assertEqual(d.pending(), [])
 
     def test_c2_parser_as_verify_hook(self):

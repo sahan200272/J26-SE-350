@@ -92,6 +92,19 @@ def enforce_offline() -> dict:
     global _installed
     for key, value in OFFLINE_ENV.items():
         os.environ[key] = value
+    # huggingface_hub reads HF_HUB_OFFLINE once, at import. If something imported it before
+    # this call (e.g. transformers' Whisper normaliser in the WER code), switch its flag too,
+    # so cached files resolve locally instead of first trying the network.
+    import sys
+
+    constants = sys.modules.get("huggingface_hub.constants")
+    if constants is not None:
+        constants.HF_HUB_OFFLINE = True
+        if hasattr(constants, "HF_HUB_DISABLE_TELEMETRY"):
+            constants.HF_HUB_DISABLE_TELEMETRY = True
+    tf_hub = sys.modules.get("transformers.utils.hub")  # transformers copies the flag at import too
+    if tf_hub is not None and hasattr(tf_hub, "_is_offline_mode"):
+        tf_hub._is_offline_mode = True
     with _lock:
         if not _installed:
             socket.socket.connect = _guarded_connect

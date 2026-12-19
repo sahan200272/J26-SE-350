@@ -8,7 +8,9 @@ never a cloud service:
 1. Every record is first written to the **outbox** (``<outputs>/<session>/c2/``) and kept
    there: the local copy FR11 asks for.
 2. A record that fails the contract checks is **rejected**: kept in the outbox with its
-   errors, never delivered.
+   errors, never delivered. A valid record of a recording with **no speech** (``status:
+   no_speech``) has no Markdown (C2's parser needs at least one turn); it is kept in the outbox
+   with ledger status ``no_speech`` and not delivered.
 3. Delivery copies ``<id>.c1.json`` and then ``<id>.c2.md`` into the C2 inbox, each written
    to a temporary name and renamed (C2 never sees a half-written file; the Markdown, which C2
    opens, arrives last), reads both back and compares SHA-256, then runs the optional
@@ -31,6 +33,7 @@ from typing import Callable
 
 LEDGER_SCHEMA = "c1-c2-delivery-ledger/1.0"
 PENDING, DELIVERED, REJECTED, CANCELLED = "pending", "delivered", "rejected", "cancelled"
+NO_SPEECH = "no_speech"  # valid record, nothing for C2 to parse: kept in the outbox only
 
 
 def _now_iso(ts: float) -> str:
@@ -89,7 +92,7 @@ class Delivery:
             entry |= {"status": REJECTED, "contract_errors": errors}
             self.log(f"[c2] {rid}: record rejected by the contract checks ({len(errors)} errors), kept in the outbox")
         elif markdown is None:
-            entry |= {"status": REJECTED, "contract_errors": ["no speech: nothing for C2 to parse"]}
+            entry["status"] = NO_SPEECH
             self.log(f"[c2] {rid}: no speech recognised, record kept in the outbox only")
         else:
             entry["status"] = PENDING

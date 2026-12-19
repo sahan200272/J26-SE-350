@@ -98,12 +98,14 @@ class State:
 class Watchdog:
     def __init__(self, inbox: Path, outputs: Path, engine: Engine,
                  clock: Callable[[], dict | None] = lambda: None, log: Callable[[str], None] = print,
-                 now_ns: Callable[[], int] = time.time_ns, sessions: set[str] | None = None, post=None):
+                 now_ns: Callable[[], int] = time.time_ns, sessions: set[str] | None = None, post=None,
+                 monitor=None):
         inbox, outputs = Path(inbox).resolve(), Path(outputs).resolve()
         if outputs == inbox or inbox in outputs.parents:
             raise ValueError("outputs must not be inside the read-only inbox")
         self.inbox, self.outputs, self.engine = inbox, outputs, engine
         self.clock, self.log, self.now_ns, self.only, self.post = clock, log, now_ns, sessions, post
+        self.monitor = monitor  # optional common.resources.ResourceMonitor (stage "asr")
         self.state = State(outputs / "state.json")
         self._previous: dict[str, tuple[int, int]] = {}  # rel path -> (size, mtime_ns), last poll
         self._first_seen: dict[tuple[str, int], int] = {}
@@ -257,7 +259,11 @@ class Watchdog:
                 return
         start_ns = self.now_ns()
         t0 = time.perf_counter()
-        segments, stages = self.engine.transcribe(chunk.opus)
+        if self.monitor is not None:
+            with self.monitor.stage("asr"):
+                segments, stages = self.engine.transcribe(chunk.opus)
+        else:
+            segments, stages = self.engine.transcribe(chunk.opus)
         timed = transcript.with_session_times(segments, chunk.sidecar["start_ms"])
         total_ms = (time.perf_counter() - t0) * 1000
         timing = {"queue_wait_ms": round((start_ns - chunk.ready_ns) / 1e6, 1)} | stages | {"total_ms": round(total_ms, 1)}
