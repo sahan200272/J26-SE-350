@@ -40,6 +40,14 @@ Evaluation steps that cannot run yet because they wait on a recording, a decisio
 
 ## Waiting on other inputs
 
+- [ ] **Silero VAD on the phone (M6).** Waiting on Nisal's decision about the Flutter ONNX package, then on a phone build.
+  - **Measure on the Galaxy A06**, for both Silero and EnergyVad:
+    - per-frame VAD time (p50, p95 and max against the 32 ms frame budget);
+    - app CPU and memory while recording;
+    - APK size increase;
+    - battery use over a 10-minute recording. This can be combined with R2.
+  - **Check the port** against the PC reference (`vad/silero.py`) frame by frame on the same WAV.
+
 - [ ] **Entity gold labels.**
   - Nisal labels the 23 templates in `05 - Datasets and Audio\C1_own_recordings_gold\`; the rules are in that folder's `README.md`.
   - Then run `python -m hub_speech_pipeline.eval.m5_entities score`, which reports per-type P/R/F1 for rules, GLiNER and the hybrid, on gold text and on ASR text.
