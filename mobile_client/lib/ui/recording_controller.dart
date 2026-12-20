@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kProfileMode;
 import 'package:flutter/widgets.dart';
 
 import '../capture/audio_capture.dart';
@@ -10,6 +11,7 @@ import '../capture/pcm_framer.dart';
 import '../capture/wav_writer.dart';
 import '../permissions/microphone_permission.dart';
 import '../platform/app_channel.dart';
+import '../segmentation/queued_segmenter.dart';
 import '../segmentation/segment.dart';
 import '../segmentation/segmenter.dart';
 import '../transfer/chunk_pipeline.dart';
@@ -17,6 +19,8 @@ import '../session/clock.dart';
 import '../session/recording_session.dart';
 import '../session/session_id.dart';
 import '../vad/energy_vad.dart';
+import '../platform/onnx_silero_model.dart';
+import '../vad/silero_vad.dart';
 import 'lifecycle_source.dart';
 
 /// Creates the sink that receives every frame of the session [sessionId].
@@ -34,14 +38,38 @@ typedef SegmenterFactory = Segmenter Function(RecordingSession session);
 /// Creates the session's chunk pipeline (Opus + sidecar + manifest, A4).
 typedef ChunkPipelineFactory = ChunkPipeline Function(RecordingSession session);
 
+/// Live VAD, chosen at build time: `energy` (default, baseline) or `silero`
+/// (experimental, M6): `flutter build apk --dart-define=C1_VAD=silero`.
+const kLiveVad = String.fromEnvironment('C1_VAD', defaultValue: 'energy');
+
 /// Default live segmentation (A3): [VadSegmenter] with [EnergyVad], default
-/// parameters.
-Segmenter defaultSegmenter(RecordingSession session) => VadSegmenter.forSession(
-  EnergyVad(),
-  const VadSegmenterConfig(),
-  sessionId: session.id,
-  sessionStartWallClock: session.startWallClock,
-);
+/// parameters; with `C1_VAD=silero`, the same segmenter behind Silero VAD
+/// (on-device ONNX Runtime, [QueuedVadSegmenter]).
+Segmenter defaultSegmenter(RecordingSession session) => switch (kLiveVad) {
+  'silero' => QueuedVadSegmenter(
+    SileroVad(_LazySileroModel()),
+    const VadSegmenterConfig(),
+    session.id,
+    session.startWallClock,
+  ),
+  _ => VadSegmenter.forSession(
+    EnergyVad(),
+    const VadSegmenterConfig(),
+    sessionId: session.id,
+    sessionStartWallClock: session.startWallClock,
+  ),
+};
+
+/// Loads the shared ONNX session on the first frame, not at app start.
+class _LazySileroModel implements SileroModel {
+  @override
+  Future<SileroStep> step(Float32List input, Object? state) async =>
+      (await OnnxSileroModel.shared()).step(input, state);
+
+  @override
+  Future<void> release(Object state) async =>
+      (await OnnxSileroModel.shared()).release(state);
+}
 
 /// Connects the recording screen to a [RecordingSession], the microphone
 /// permission and the [AudioCapture]. Button availability is derived from
@@ -258,7 +286,7 @@ class RecordingController extends ChangeNotifier {
       random: _random,
     )..start();
     final id = session.id!;
-    _current = _SessionRun(
+    final run = _current = _SessionRun(
       session,
       PcmFramer(onDrop: _logDrop),
       debugFrameSinkFactory?.call(id),
@@ -266,6 +294,15 @@ class RecordingController extends ChangeNotifier {
       debugSegmentSinkFactory?.call(id),
       chunkPipelineFactory?.call(session),
     );
+    if (run.segmenter case final DeferredSegmenter deferred) {
+      // Segments of an asynchronous VAD arrive after their frames.
+      deferred.onSegments = (segments) {
+        for (final segment in segments) {
+          _onSegment(run, segment);
+        }
+        if (!_disposed) notifyListeners();
+      };
+    }
     _level.reset();
     _levelDbfs = null;
     _setKeepScreenOn(true);
@@ -423,7 +460,7 @@ class RecordingController extends ChangeNotifier {
     );
     run.segmentSink?.call(segment);
     run.pipeline?.add(segment, run.session.runs[segment.run]);
-    _segments.add(segment);
+    if (!_segments.isClosed) _segments.add(segment);
   }
 
   void _logDrop(int bytes, int total) => log?.call(
@@ -507,10 +544,28 @@ class RecordingController extends ChangeNotifier {
     }
   }
 
-  /// Capture for [run] has ended: close its sink and log a summary.
+  /// Capture for [run] has ended: close its sink and log a summary. With an
+  /// asynchronous VAD, this waits until every frame has been classified and
+  /// segmented, so the manifest still comes after the last chunk (NFR7).
   void _finish(_SessionRun run) {
     if (run.finished) return;
     run.finished = true;
+    final segmenter = run.segmenter;
+    if (segmenter is DeferredSegmenter) {
+      segmenter.idle.then((_) {
+        // Also printed in profile builds (AOT, like release), where the
+        // on-device timing is measured; debug builds run JIT.
+        (log ?? (kProfileMode ? debugPrint : null))?.call(
+          '[vad] ${segmenter.vad.type} timing ${segmenter.timing.toJson()}',
+        );
+        _finishSession(run);
+      }).ignore();
+    } else {
+      _finishSession(run);
+    }
+  }
+
+  void _finishSession(_SessionRun run) {
     final s = run.session;
     final f = run.framer;
     log?.call(

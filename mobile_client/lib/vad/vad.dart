@@ -35,3 +35,20 @@ abstract interface class Vad {
   /// Forgets everything learned (for a new session).
   void reset();
 }
+
+/// A VAD whose model answers asynchronously (e.g. a neural network run by
+/// a native runtime through a platform channel). Same frames, same verdict
+/// as [Vad]; the caller must await each frame before passing the next one,
+/// because the VAD may keep state across frames.
+abstract interface class AsyncVad {
+  /// Short identifier for segment metadata, e.g. `silero`.
+  String get type;
+
+  /// Parameters as JSON-encodable values, for segment metadata.
+  Map<String, Object?> get config;
+
+  Future<VadDecision> classify(PcmFrame frame);
+
+  /// Forgets everything learned (for a new session).
+  void reset();
+}

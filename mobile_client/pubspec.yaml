@@ -30,6 +30,10 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  # On-device Silero VAD (M6, experimental, build with --dart-define=C1_VAD=silero).
+  # masic.ai, MIT; ONNX Runtime 1.28.0 for Android. Approved by the developer
+  # 2026-12-20.
+  flutter_onnxruntime: 1.10.0
   record: 7.1.2
   # Home screen background video (muted, looping, from a local asset; no
   # network). flutter.dev, BSD-3-Clause; approved by the developer 2026-10-19.
@@ -65,6 +69,8 @@ flutter:
     # Home / Recording background photo and the optional Home video
     # (home_background.jpg, home_background.mp4).
     - assets/backgrounds/
+    # Silero VAD v6 (MIT), see assets/models/README.md.
+    - assets/models/silero_vad_v6.onnx
 
   # To add assets to your application, add an assets section, like this:
   # assets:

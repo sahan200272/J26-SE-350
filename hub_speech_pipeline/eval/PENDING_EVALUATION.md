@@ -40,7 +40,15 @@ Evaluation steps that cannot run yet because they wait on a recording, a decisio
 
 ## Waiting on other inputs
 
-- [ ] **Silero VAD on the phone (M6).** Waiting on Nisal's decision about the Flutter ONNX package, then on a phone build.
+- [ ] **Silero VAD on the phone (M6).** The package was approved (2026-12-20) and the experimental implementation is in place. The phone run is still to do.
+  - **Build the Silero version:**
+
+    ```powershell
+    flutter build apk --release --dart-define=C1_VAD=silero
+    ```
+
+    Use a debug build (`flutter run --dart-define=C1_VAD=silero`) to see the log.
+  - **Timing in the log:** at the end of each session the log shows a `[vad] silero timing {...}` line, with per-frame time p50/p95/max in µs, the largest queue depth and the number of failures.
   - **Measure on the Galaxy A06**, for both Silero and EnergyVad:
     - per-frame VAD time (p50, p95 and max against the 32 ms frame budget);
     - app CPU and memory while recording;
