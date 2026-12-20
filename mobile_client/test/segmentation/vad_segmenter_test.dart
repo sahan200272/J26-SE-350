@@ -4,6 +4,7 @@ import 'package:echo_vault/capture/pcm_framer.dart';
 import 'package:echo_vault/segmentation/segment.dart';
 import 'package:echo_vault/segmentation/segmenter.dart';
 import 'package:echo_vault/vad/energy_vad.dart';
+import 'package:echo_vault/vad/vad.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/signals.dart';
@@ -19,6 +20,28 @@ List<Segment> segment(Segmenter segmenter, List<List<PcmFrame>> runs) => [
 ];
 
 VadSegmenter defaultSegmenter() => VadSegmenter(EnergyVad());
+
+/// Returns scripted decisions by frame index (for exact segmenter scenarios).
+class _ScriptedVad implements Vad {
+  _ScriptedVad(this.decisions);
+
+  final List<bool> decisions;
+
+  @override
+  String get type => 'scripted';
+
+  @override
+  Map<String, Object?> get config => const {};
+
+  @override
+  VadDecision classify(PcmFrame frame) {
+    final speech = decisions[frame.index];
+    return VadDecision(isSpeech: speech, score: speech ? 1 : 0);
+  }
+
+  @override
+  void reset() {}
+}
 
 /// Frame index range [start, end) of a segment, in 512-sample frames.
 (int, int) frameRange(Segment s) =>
@@ -181,6 +204,24 @@ void main() {
       expect(segs, hasLength(2));
       expect(segs.last.speechFrameCount, 3);
       expect(s.stats.segmentsDiscarded, 0);
+    });
+
+    test('silence that began before a forced split ends the continuation '
+        'without error (regression)', () {
+      // Speech for 920 frames, then silence. The split comes at frame 937,
+      // 17 frames into the silence, so the continuation reaches the 19-frame
+      // hangover after only 2 frames. This used to throw a RangeError (found
+      // by replaying Silero VAD decisions on AMI ES2004b, M6).
+      final decisions = [
+        for (var i = 0; i < 1000; i++) i < 920,
+      ];
+      final s = VadSegmenter(_ScriptedVad(decisions));
+      final frames = FrameSource().run(silence(1000));
+      final segs = segment(s, [frames]);
+      expect(segs, hasLength(1));
+      expect(segs.single.forcedSplit, isTrue);
+      expect(segs.single.frameCount, 937);
+      expectBalanced(s, frames.length);
     });
   });
 

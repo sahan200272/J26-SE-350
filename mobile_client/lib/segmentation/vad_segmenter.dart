@@ -185,10 +185,13 @@ class VadSegmenter extends _SegmenterBase {
   /// silence after that returns to [_pending] (pre-roll for the next one).
   List<Segment> _endSegment() {
     final segment = _segment!;
+    // After a forced split the silence run can have started in the previous
+    // segment, so lastSpeech (and end) can lie before this segment: then
+    // nothing is kept and all its frames return to pending.
     final lastSpeech = segment.length - 1 - _silenceRun;
-    final end = math.min(
-      segment.length - 1,
-      lastSpeech + settings.postRollFrames,
+    final end = math.max(
+      -1,
+      math.min(segment.length - 1, lastSpeech + settings.postRollFrames),
     );
     final kept = segment.sublist(0, end + 1);
     final tail = segment.sublist(end + 1);

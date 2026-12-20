@@ -1,7 +1,11 @@
 """Silero VAD reference implementation (M6). Uses the model file that ships with faster-whisper."""
 
+import json
+import shutil
+import subprocess
 import tempfile
 import unittest
+import wave
 from pathlib import Path
 
 import numpy as np
@@ -80,6 +84,42 @@ class StreamingTest(unittest.TestCase):
         r = m6_vad.silero_frames((np.zeros(16000, np.int16)), self.vad)
         self.assertEqual(r["frames"], 32)  # 16000 / 512, last frame padded
         self.assertGreater(r["rtf"], 0)
+
+
+@unittest.skipUnless(shutil.which("dart"), "Dart SDK not on PATH")
+class ReplayToolTest(unittest.TestCase):
+    """``vad_offline.dart --decisions`` (M6): replaying EnergyVad's own decisions through the app's
+    segmenter must give exactly its segments; a decision count that does not match the WAV fails."""
+
+    def _dart(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["dart", "run", "tool/vad_offline.dart", *args], cwd=m6_vad.MOBILE,
+                              capture_output=True, text=True, shell=True)
+
+    def test_replay_reproduces_energy_segments_and_checks_length(self):
+        audio = np.concatenate([np.zeros(16000), _tone(2.0), np.zeros(16000), _tone(1.5), np.zeros(8000)])
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            wav = d / "t.wav"
+            with wave.open(str(wav), "wb") as w:
+                w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
+                w.writeframes((audio * 32767).astype("<i2").tobytes())
+            direct = d / "direct.json"
+            self.assertEqual(self._dart(str(wav), "--frames", "true", "--out", str(direct)).returncode, 0)
+            energy = json.loads(direct.read_text(encoding="utf-8"))
+            self.assertGreaterEqual(len(energy["segments"]), 1)
+            frames = energy["frames"]
+            dec = m6_vad.write_decisions(d / "dec.json", "energy", energy["vad"]["config"],
+                                         [f["speech"] for f in frames], [f["score"] for f in frames])
+            replay = d / "replay.json"
+            self.assertEqual(self._dart(str(wav), "--decisions", str(dec), "--out", str(replay)).returncode, 0)
+            seg = lambda p: [(s["start_s"], s["end_s"]) for s in json.loads(p.read_text(encoding="utf-8"))["segments"]]
+            self.assertEqual(seg(replay), seg(direct))
+            self.assertEqual(json.loads(replay.read_text(encoding="utf-8"))["vad"]["type"], "energy")
+            short = m6_vad.write_decisions(d / "short.json", "x", {}, [False] * 10, [0.0] * 10)
+            self.assertNotEqual(self._dart(str(wav), "--decisions", str(short), "--out", str(d / "s.json")).returncode, 0)
+            longer = m6_vad.write_decisions(d / "long.json", "x", {}, [False] * (len(frames) + 5),
+                                            [0.0] * (len(frames) + 5))
+            self.assertNotEqual(self._dart(str(wav), "--decisions", str(longer), "--out", str(d / "l.json")).returncode, 0)
 
 
 if __name__ == "__main__":
