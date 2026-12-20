@@ -1,0 +1,50 @@
+# Component 1: pending evaluation requirements
+
+Evaluation steps that cannot run yet because they wait on a recording, a decision or other hardware. Development goes on without them (decided by Nisal on 2026-12-20). They must be completed before the final evaluation chapter is written. When an item is done, tick it and add the date and the output file.
+
+## Recordings postponed by Nisal (2026-12-20)
+
+- [ ] **R1. Live phone session with the watchdog running.**
+  - **Why:**
+    - Every latency measured so far comes from *replayed* sessions.
+    - The live phone→transcript latency (FR12) needs the phone and the PC running at the same time.
+    - It also needs the phone/PC clock offset to be measured.
+  - **How:**
+    1. Start the watchdog on the PC:
+
+       ```powershell
+       python -m hub_speech_pipeline.watchdog --structured --ner gliner --serial <adb-serial>
+       ```
+
+       `--serial` makes it measure the clock offset over adb.
+    2. Record a normal session on the phone.
+    3. Wait until it has been delivered and processed.
+  - **Then:**
+    1. Run `python -m hub_speech_pipeline.eval.m5_latency` on the outputs. Chunks whose `latency.clock_corrected` is true are counted as live latency, and the tool reports p50/p90/p95.
+    2. Run `tools/check_c2_inbox.py` to confirm that the session reached C2.
+  - **Gives:** end-to-end and per-stage live latency, together with the uncertainty of the clock offset.
+
+- [ ] **R2. Solo session of 10 minutes or more.**
+  - **Why:**
+    - All 23 of Nisal's own sessions are short.
+    - A long session tests three things:
+      - session-level RTF and peak RAM, when diarization runs over the whole session;
+      - whether the speaker label stays stable across many chunks (one speaker should get one label);
+      - whether the chunking produces any lost or duplicated segments (NFR7).
+  - **How:** one person speaks naturally for 10 minutes or more in a quiet room, using the normal app flow.
+  - **Then:**
+    - Process it with the watchdog (live or replay).
+    - Check the number of speakers found (it should be 1).
+    - Check the RTF and resources fields in the record.
+    - Check the manifest against the processed chunks.
+
+## Waiting on other inputs
+
+- [ ] **Entity gold labels.**
+  - Nisal labels the 23 templates in `05 - Datasets and Audio\C1_own_recordings_gold\`; the rules are in that folder's `README.md`.
+  - Then run `python -m hub_speech_pipeline.eval.m5_entities score`, which reports per-type P/R/F1 for rules, GLiNER and the hybrid, on gold text and on ASR text.
+- [ ] **Remaining 12 AMI test meetings** (EN2002, IS1009, TS3003, parts a–d) on the GPU laptop.
+  - Use the same `eval.m5_speakers both` command with `--device cuda`.
+  - Also gives the GPU utilisation, VRAM and latency figures that Nisal asked for.
+- [ ] **Multi-speaker recordings with teammates.** These wait on an answer about ethics approval. Do not collect them before approval is confirmed.
+- [ ] **C1→C2 contract sign-off** with Munasingha. After that, the schema is copied to `shared/schemas/`.
