@@ -329,6 +329,17 @@ void main() {
       expect(frames.map((f) => f.validSamples), [512, 188]);
     });
 
+    test('the end of a test input is a normal stop, not a failure', () async {
+      await startRecording();
+      capture.emitSamples(rampSamples(700));
+      capture.fail(const CaptureEnded());
+      expect(controller.state, SessionState.stopped);
+      expect(controller.message, isNull);
+      await pumpEventQueue();
+      expect(capture.calls, ['start', 'stop']);
+      expect(frames.map((f) => f.validSamples), [512, 188]);
+    });
+
     test('the message clears on the next Start', () async {
       capture.errors['start'] = const CaptureFailure('mic busy');
       await startRecording();

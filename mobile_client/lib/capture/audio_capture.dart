@@ -21,6 +21,12 @@ abstract interface class AudioCapture {
   Future<void> stop();
 }
 
+/// The input has reached its normal end (a test WAV file, never the
+/// microphone): the session stops as if the user had tapped Stop.
+class CaptureEnded implements Exception {
+  const CaptureEnded();
+}
+
 /// Capture ended or changed format without being asked to.
 class CaptureFailure implements Exception {
   const CaptureFailure(this.message);

@@ -38,6 +38,11 @@ Evaluation steps that cannot run yet because they wait on a recording, a decisio
     - Check the RTF and resources fields in the record.
     - Check the manifest against the processed chunks.
 
+- [ ] **R3. Internet-off session (NFR4, FR5).** Postponed by Nisal on 2026-12-24 until the router's internet can be turned off.
+  - **Why:** shows that capture, LAN transfer, processing and delivery all work with no internet connection.
+  - **How:** turn off the router's internet but keep its Wi-Fi on (the phone and PC still need the LAN), and turn off the phone's mobile data. `Test-NetConnection 8.8.8.8 -InformationLevel Quiet` must print `False`. Then record one short session with the watchdog running.
+  - **Then:** check that every chunk arrived, the record reached the C2 inbox, and `network_attempts_blocked` in `run_*.json` is empty.
+
 ## Waiting on other inputs
 
 - [ ] **Silero VAD on the phone (M6).** The package was approved (2026-12-20) and the experimental implementation is in place. The phone run is still to do.

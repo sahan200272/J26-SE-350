@@ -473,6 +473,11 @@ class RecordingController extends ChangeNotifier {
       log?.call('[capture] error with no active session: $error');
       return;
     }
+    if (error is CaptureEnded) {
+      log?.call('[capture] end of the test input');
+      stop();
+      return;
+    }
     _onCaptureFailed(run, error);
   }
 

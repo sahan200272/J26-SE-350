@@ -60,6 +60,7 @@ void main() {
         'level_meter.dart',
         'wav_writer.dart',
         'wav_reader.dart',
+        'wav_file_capture.dart',
       ])
         File('lib/capture/$name'),
     ]);

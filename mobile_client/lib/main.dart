@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import 'capture/audio_capture.dart';
 import 'capture/record_audio_capture.dart';
+import 'capture/wav_file_capture.dart';
 import 'capture/wav_writer.dart';
 import 'encoding/method_channel_opus_encoder.dart';
 import 'encoding/opus_encoder.dart';
@@ -27,6 +28,17 @@ import 'ui/splash_screen.dart';
 import 'ui/theme/app_theme.dart';
 import 'ui/theme/ember_theme.dart';
 
+/// Test builds only: the name of a WAV file (16 kHz mono PCM16) in
+/// `<app files dir>/debug/input/` that replaces the microphone, e.g.
+/// `flutter build apk --profile --dart-define=C1_WAV_INPUT=clip.wav`. Empty
+/// (default): the microphone. Always empty in release builds.
+const kWavInput = kReleaseMode ? '' : String.fromEnvironment('C1_WAV_INPUT');
+
+/// The version written to sidecars and manifests. Sessions made from a test
+/// file are marked, so they are never mistaken for microphone recordings.
+String recordedAppVersion(String version, {String wavInput = kWavInput}) =>
+    wavInput.isEmpty ? version : '$version test-input:$wavInput';
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   // kDebugMode is a compile-time constant: everything guarded by it is
@@ -37,6 +49,7 @@ void main() {
   // session starts, nothing else listens.
   final filesDir = appFilesDir()..ignore();
   final version = appVersion()..ignore();
+  final recordedVersion = version.then(recordedAppVersion)..ignore();
   // Syncthing starts natively with the activity (LAN-only, A5). Coming back
   // to the foreground restarts it if it has stopped.
   const syncthing = MethodChannelSyncthingClient();
@@ -56,12 +69,18 @@ void main() {
   );
   runApp(
     EchoVaultApp(
-      capture: RecordAudioCapture(log: log),
+      capture: kWavInput.isEmpty
+          ? RecordAudioCapture(log: log)
+          : WavFileCapture(
+              filesDir.then((dir) => '$dir/debug/input/$kWavInput'),
+              log: debugPrint, // also in profile builds
+            ),
+      testInput: kWavInput.isEmpty ? null : kWavInput,
       chunkPipelineFactory: (session) => ChunkPipeline(
         sessionId: session.id!,
         encoder: const MethodChannelOpusEncoder(bitrate: kDefaultOpusBitrate),
         filesDir: filesDir,
-        appVersion: version,
+        appVersion: recordedVersion,
         log: log,
         // Offer each file to the PC as soon as it is in the outbox.
         onPublished: scanOnPublish(syncthing, session.id!, log: log),
@@ -127,6 +146,7 @@ class EchoVaultApp extends StatelessWidget {
     this.onboardingStore,
     this.micExplainerStore,
     this.sessions,
+    this.testInput,
   });
 
   final MicrophonePermission permission;
@@ -151,12 +171,23 @@ class EchoVaultApp extends StatelessWidget {
   /// Sessions tab data; the tab is hidden when null.
   final SessionSource? sessions;
 
+  /// Test builds only: the WAV file used instead of the microphone. Shown as
+  /// a corner banner on every screen.
+  final String? testInput;
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Echo Vault',
       debugShowCheckedModeBanner: false,
       theme: buildEchoVaultTheme(),
+      builder: testInput == null
+          ? null
+          : (context, child) => Banner(
+              message: 'TEST FILE',
+              location: BannerLocation.topEnd,
+              child: child,
+            ),
       home: _AppGate(app: this),
     );
   }
