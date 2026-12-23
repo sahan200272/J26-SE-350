@@ -4,7 +4,7 @@ Evaluation steps that cannot run yet because they wait on a recording, a decisio
 
 ## Recordings postponed by Nisal (2026-12-20)
 
-- [ ] **R1. Live phone session with the watchdog running.**
+- [x] **R1. Live phone session with the watchdog running.** Done 2026-12-23: 5 live sessions, 19 chunks, p50 5.7 s and p95 8.5 s from end of chunk to transcript. Output: `c1_outputs\phone_test`; report: `test_output/PHONE_live_report.md` (git-ignored).
   - **Why:**
     - Every latency measured so far comes from *replayed* sessions.
     - The live phone→transcript latency (FR12) needs the phone and the PC running at the same time.
@@ -24,7 +24,7 @@ Evaluation steps that cannot run yet because they wait on a recording, a decisio
     2. Run `tools/check_c2_inbox.py` to confirm that the session reached C2.
   - **Gives:** end-to-end and per-stage live latency, together with the uncertainty of the clock offset.
 
-- [ ] **R2. Solo session of 10 minutes or more.**
+- [x] **R2. Solo session of 10 minutes or more.** Done 2026-12-23 (scripted reading, session `20261223T113521_3dbd`): 75 of 75 chunks, 1 speaker, session RTF 1.42 on CPU, PC process peak 3.4 GB. Report: `test_output/PHONE_live_report.md` (git-ignored).
   - **Why:**
     - All 23 of Nisal's own sessions are short.
     - A long session tests three things:

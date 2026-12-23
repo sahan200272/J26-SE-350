@@ -21,12 +21,22 @@ DEFAULT_INBOX = _DATA / "c1_inbox"
 DEFAULT_OUTPUTS = _DATA / "c1_outputs"
 
 
+class ClockUnavailable(RuntimeError):
+    """The phone could not be reached over adb at start-up."""
+
+
 class ClockTracker:
-    """Latest phone - PC offset from adb; None when no phone is given."""
+    """Latest phone - PC offset from adb; None when no phone is given.
+
+    The first measurement must succeed (:class:`ClockUnavailable` otherwise). If adb drops later,
+    the last offset stays in use, the failure is logged and counted, and the next refresh tries
+    again: losing adb must never stop a live session.
+    """
 
     def __init__(self, serial: str | None, refresh_s: float, log):
         self.serial, self.refresh_s, self.log = serial, refresh_s, log
         self.measurements: list[dict] = []
+        self.failures: list[dict] = []
         self._last = 0.0
         if serial:
             self.measure()
@@ -34,7 +44,18 @@ class ClockTracker:
     def measure(self) -> None:
         from hub_speech_pipeline.tools.verify_session import measure_clock
 
-        m = measure_clock(self.serial, samples=30)
+        try:
+            m = measure_clock(self.serial, samples=30)
+        except (OSError, RuntimeError, ValueError) as e:
+            if not self.measurements:
+                raise ClockUnavailable(f"cannot reach the phone {self.serial} over adb ({e}); "
+                                       "check 'adb devices', or leave out --serial") from e
+            self._last = time.monotonic()
+            self.failures.append({"at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                                  "error": str(e)})
+            self.log(f"[clock] WARNING: measurement failed ({e}); keeping the last offset "
+                     f"{self.measurements[-1]['offset_ms']:.2f} ms")
+            return
         self.measurements.append(m)
         self._last = time.monotonic()
         self.log(f"[clock] phone - PC offset {m['offset_ms']:.2f} ms +/- {m['uncertainty_ms']:.2f} ms "
@@ -129,7 +150,11 @@ def main(argv: list[str] | None = None) -> int:
         f"GPU: {gpus}; ASR on {asr_device}, diarization/NER on {args.torch_device}")
     log(f"[asr] WhisperX {args.model} ({args.compute_type}, {asr_device}, {args.threads} threads) and the "
         f"English aligner loaded in {engine.load_s:.1f} s")
-    clock = ClockTracker(args.serial, args.clock_refresh_min * 60, log)
+    try:
+        clock = ClockTracker(args.serial, args.clock_refresh_min * 60, log)
+    except ClockUnavailable as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 5
     monitor = ResourceMonitor().start()
     post = build_post(args, engine, outputs, log, monitor, hardware) if args.structured else None
     watchdog = Watchdog(args.inbox, outputs, engine, clock=clock, log=log,
@@ -162,6 +187,7 @@ def main(argv: list[str] | None = None) -> int:
         "hardware": hardware,
         "resources": {"run": monitor.summary()} | monitor.stage_summaries(),
         "clock_measurements": clock.measurements,
+        "clock_failures": clock.failures,
         "chunks_processed": watchdog.processed_count,
         "incomplete_sessions": watchdog.incomplete_sessions(),
     }
